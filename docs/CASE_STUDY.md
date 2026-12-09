@@ -141,8 +141,12 @@ local counter is always updated too, so a burst against one instance is stopped 
 - Also HSTS, `nosniff`, a strict referrer policy and `no-store` on admin, account and API routes.
 - Cloudflare Turnstile is optional on checkout.
 
-**Trade-off:** `script-src` keeps `'unsafe-inline'` because Next.js injects inline bootstrap scripts. A nonce-based
-CSP is the fix (§8).
+**Two script policies.** Admin, account, sign-in, checkout and studio get a fresh nonce per request with
+`'strict-dynamic'`: only scripts Next.js renders with that nonce, and what they load, can run, so an injected
+`<img onerror=…>` is blocked. These pages render per request anyway. The cached catalog pages keep
+`'unsafe-inline'`, because a static page cannot carry a per-request nonce. **Trade-off:** nonces everywhere would
+make every catalog page render on each request (slower first byte, more function invocations), to protect pages
+with no session-bound actions or personal data.
 
 ## 5. Observability
 
@@ -238,11 +242,12 @@ In priority order:
 2. ~~**Payments.**~~ Done: Stripe Checkout (hosted), outcomes only through the signed webhook and
    `record_payment()`, which checks session, amount and currency and is idempotent. Without Stripe keys the shop
    falls back to order requests. Open: an expired checkout does not give back a limited promo code's use.
-3. **Link custom-print artwork to the buyer.** The order route checks that the artwork exists but not that it
-   belongs to the buyer. The risk is low, because paths contain two random UUIDs, but checkout should require the
-   uploader's session for custom prints.
-4. **Nonce-based CSP** to remove `'unsafe-inline'` from `script-src`.
-5. **Log drain or longer retention.** One hour of runtime logs on Hobby is not enough for incident review.
+3. ~~**Link custom-print artwork to the buyer.**~~ Done: checkout requires the uploader's session for custom prints.
+4. ~~**Nonce-based CSP**~~ Done for every page with sessions or personal data; static catalog pages keep
+   `'unsafe-inline'` (see §4).
+5. ~~**Log drain or longer retention.**~~ Done without a paid plan: every unhandled server error is stored as a
+   `server.error` event for 90 days and shown in the admin overview. A log drain (Vercel Pro) would still add full
+   request logs.
 6. **Unique `customers.email`** after merging duplicates, so the database enforces what the code assumes.
 
 ## 9. Summary of trade-offs
