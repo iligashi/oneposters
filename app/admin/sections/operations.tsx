@@ -21,6 +21,7 @@ const FAILURES = [
   ['order.rejected', 'Rejected orders', 'Invalid details, unavailable items, rate limits'],
   ['checkout.error', 'Checkout errors shown', 'Errors a shopper saw at checkout'],
   ['upload.failed', 'Upload failures', 'Studio uploads the server could not store'],
+  ['server.error', 'Server errors', 'Unhandled errors on any page or API route'],
 ] as const
 
 /** Funnel and failure monitoring for the last 7 days (public.ops_summary). */

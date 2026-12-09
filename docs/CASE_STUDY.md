@@ -238,7 +238,9 @@ In priority order:
    belongs to the buyer. The risk is low, because paths contain two random UUIDs, but checkout should require the
    uploader's session for custom prints.
 4. **Nonce-based CSP** to remove `'unsafe-inline'` from `script-src`.
-5. **Log drain or longer retention.** One hour of runtime logs on Hobby is not enough for incident review.
+5. ~~**Log drain or longer retention.**~~ Done without a paid plan: every unhandled server error is stored as a
+   `server.error` event for 90 days and shown in the admin overview. A log drain (Vercel Pro) would still add full
+   request logs.
 6. **Unique `customers.email`** after merging duplicates, so the database enforces what the code assumes.
 
 ## 9. Summary of trade-offs

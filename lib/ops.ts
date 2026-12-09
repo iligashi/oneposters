@@ -11,7 +11,7 @@
  */
 
 export const CLIENT_EVENTS = ['product.viewed', 'cart.added', 'checkout.started', 'checkout.step', 'checkout.error', 'order.placed'] as const
-export const SERVER_EVENTS = ['order.created', 'order.rejected', 'order.failed', 'upload.succeeded', 'upload.rejected', 'upload.failed'] as const
+export const SERVER_EVENTS = ['order.created', 'order.rejected', 'order.failed', 'upload.succeeded', 'upload.rejected', 'upload.failed', 'server.error'] as const
 
 export type ClientEventName = (typeof CLIENT_EVENTS)[number]
 export type OpsEventName = ClientEventName | (typeof SERVER_EVENTS)[number]
