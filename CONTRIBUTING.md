@@ -48,6 +48,10 @@
   `requireStaffApi` for admin endpoints.
 - Secrets live only in environment variables. Add every new variable to `.env.example` with a comment.
 - Add or update unit tests in `tests/` for pricing, order, validation and security logic.
+- Changes to checkout, the order API or the admin need an end-to-end test in `e2e/`. `pnpm test:e2e`
+  builds the app against `e2e/fake-supabase.mjs`, an in-memory stand-in for the Supabase REST and auth
+  APIs, so it never touches a real database. If your change uses a new query shape, extend the fake.
+  Run `pnpm exec playwright install chromium` once, or set `E2E_CHANNEL=chrome` to use installed Chrome.
 
 ## Dependencies
 
