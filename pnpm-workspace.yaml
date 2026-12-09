@@ -10,6 +10,8 @@ overrides:
   nanoid: '^3.3.18'
   source-map-js: '^1.2.2'
   zod: '^4.6.6'
+  # GHSA-w3gc-668g-rf8f and related: reached through @vercel/blob > @vercel/oidc > execa
+  cross-spawn: '^7.1.1'
 
 allowBuilds:
   esbuild: false
