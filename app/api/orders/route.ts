@@ -1,9 +1,10 @@
 import { head } from '@vercel/blob'
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { createClient } from '@/lib/supabase/server'
 import { studioBlobToken } from '@/lib/blob'
 import { getCustomPrintPriceCents, normalizeSizeLabel, productFrameAddonsCents, shippingCents } from '@/lib/pricing'
-import { discountCents, discountProblem, isStudioArtworkPath, normalizePromoCode, parseContact, parseQuantity, sanitizeDesignSettings, text, type DiscountRule } from '@/lib/orders'
+import { discountCents, discountProblem, isArtworkOwnedBy, isStudioArtworkPath, normalizePromoCode, parseContact, parseQuantity, sanitizeDesignSettings, text, type DiscountRule } from '@/lib/orders'
 import { clientIp, crossOriginResponse, isSameOrigin, rateLimit, rateLimitResponse, verifyTurnstile } from '@/lib/security'
 import { classifyOrder, withOutcomeEvent } from '@/lib/ops-route'
 
@@ -58,6 +59,15 @@ async function handle(request: Request) {
   const delivery = body.delivery
   if (delivery !== 'standard' && delivery !== 'express') return NextResponse.json({ error: 'Choose a valid delivery option' }, { status: 400 })
 
+  // Custom prints use artwork uploaded by a signed-in customer. Only that customer
+  // may order it, so a leaked or guessed path cannot be printed for someone else.
+  let buyerId: string | null = null
+  if ((items as OrderItemInput[]).some(item => item.isCustom === true)) {
+    const { data: { user } } = await (await createClient()).auth.getUser()
+    if (!user) return NextResponse.json({ error: 'Sign in to order a custom print' }, { status: 401 })
+    buyerId = user.id
+  }
+
   try {
     const supabase = createAdminClient()
     const designs: DesignRow[] = []
@@ -73,6 +83,8 @@ async function handle(request: Request) {
         const priceCents = getCustomPrintPriceCents(size, frame, paper)
         if (item.productId || priceCents === null) throw new OrderInputError('A custom print has invalid options')
         if (!isStudioArtworkPath(item.artworkPath)) throw new OrderInputError('Upload your artwork in the studio before ordering a custom print')
+        // Same message as a missing file: do not reveal that someone else's artwork exists
+        if (!buyerId || !isArtworkOwnedBy(item.artworkPath, buyerId)) throw new OrderInputError('We could not find the artwork for a custom print. Please upload it again')
         // Artwork lives in the studio store, which may be separate from the default one
         const stored = await head(item.artworkPath, { token: studioBlobToken() }).catch(() => null)
         if (!stored) throw new OrderInputError('We could not find the artwork for a custom print. Please upload it again')
