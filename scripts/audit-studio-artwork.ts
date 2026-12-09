@@ -12,17 +12,20 @@
  * that is still reachable (e.g. cached at the CDN) is reported as
  * "still-public" so it can be followed up.
  *
- * Once a run reports "Still public: 0", set STUDIO_ARTWORK_PUBLIC_FALLBACK=off
- * so /api/studio/artwork stops reading public blobs altogether.
+ * Uses the studio store (STUDIO_BLOB_READ_WRITE_TOKEN, else BLOB_READ_WRITE_TOKEN).
+ * /api/studio/artwork no longer reads public blobs, so any public artwork this
+ * finds is unreachable through the app and should be migrated or removed.
  */
 import { writeFileSync } from 'node:fs'
 import { get, list, put } from '@vercel/blob'
+import { studioBlobToken } from '../lib/blob'
 import { auditStudioArtwork, type ArtworkStorage, type ListedBlob } from '../lib/artwork-audit'
 
 const migrate = process.argv.includes('--migrate')
 
-if (!process.env.BLOB_READ_WRITE_TOKEN) {
-  console.error('BLOB_READ_WRITE_TOKEN is required.')
+const token = studioBlobToken()
+if (!token) {
+  console.error('STUDIO_BLOB_READ_WRITE_TOKEN or BLOB_READ_WRITE_TOKEN is required.')
   process.exit(1)
 }
 
@@ -30,7 +33,7 @@ const storage: ArtworkStorage = {
   async *listStudioBlobs() {
     let cursor: string | undefined
     do {
-      const page = await list({ prefix: 'studio/', cursor, limit: 1000 })
+      const page = await list({ prefix: 'studio/', cursor, limit: 1000, token })
       for (const blob of page.blobs) yield { pathname: blob.pathname, url: blob.url, size: blob.size, uploadedAt: blob.uploadedAt }
       cursor = page.hasMore ? page.cursor : undefined
     } while (cursor)
@@ -43,13 +46,14 @@ const storage: ArtworkStorage = {
   },
 
   async makePrivate(blob: ListedBlob) {
-    const source = await get(blob.pathname, { access: 'public' })
+    const source = await get(blob.pathname, { access: 'public', token })
     if (!source || source.statusCode !== 200) throw new Error('could not read the public blob')
     await put(blob.pathname, source.stream, {
       access: 'private',
       addRandomSuffix: false,
       allowOverwrite: true,
       contentType: source.blob.contentType,
+      token,
     })
   },
 }

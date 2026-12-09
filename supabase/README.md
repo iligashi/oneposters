@@ -47,8 +47,11 @@ Commit `supabase/schema.sql`. Future changes should be new files in
   instances. If the function is unavailable the API falls back to a
   per-instance in-memory limit rather than allowing unlimited requests.
 - Customer studio artwork is stored as **private** Vercel Blobs and served only
-  to its owner and staff through `/api/studio/artwork`. The Blob store must
-  support private blobs (`STUDIO_BLOB_ACCESS=public` is a temporary opt-out).
+  to its owner and staff through `/api/studio/artwork`. Artwork lives in its
+  own private Blob store (`STUDIO_BLOB_READ_WRITE_TOKEN`), because the product
+  image store is public and Vercel fixes a store's access mode at creation.
+  There is no public read fallback. `pnpm audit:artwork` checks that no
+  artwork is publicly reachable.
 
 ## Bootstrapping the first owner
 
