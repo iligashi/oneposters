@@ -4,17 +4,28 @@ export const text = (value: unknown, max = 200) => (typeof value === 'string' ? 
 
 export type ContactDetails = { email: string; name: string; address: string; city: string; zip: string }
 
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+/** Per-field problems with contact details, using the same rules as parseContact. Empty when valid. */
+export function contactErrors(body: Record<string, unknown>): Partial<Record<keyof ContactDetails, string>> {
+  const errors: Partial<Record<keyof ContactDetails, string>> = {}
+  if (!EMAIL.test(text(body.email, 254))) errors.email = 'Enter a valid email address'
+  if (!text(body.name, 120)) errors.name = 'Enter your full name'
+  if (!text(body.address, 240)) errors.address = 'Enter your street and number'
+  if (!text(body.city, 120)) errors.city = 'Enter your city'
+  if (!text(body.zip, 32)) errors.zip = 'Enter your postcode'
+  return errors
+}
+
 export function parseContact(body: Record<string, unknown>): ContactDetails | null {
-  const contact = {
+  if (Object.keys(contactErrors(body)).length) return null
+  return {
     email: text(body.email, 254).toLowerCase(),
     name: text(body.name, 120),
     address: text(body.address, 240),
     city: text(body.city, 120),
     zip: text(body.zip, 32),
   }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact.email)) return null
-  if (!contact.name || !contact.address || !contact.city || !contact.zip) return null
-  return contact
 }
 
 export function parseQuantity(value: unknown): number | null {

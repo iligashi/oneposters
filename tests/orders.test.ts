@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { discountCents, discountProblem, isArtworkOwnedBy, isStudioArtworkPath, normalizePromoCode, parseContact, parseQuantity, sanitizeDesignSettings, type DiscountRule } from '@/lib/orders'
+import { discountCents, discountProblem, isArtworkOwnedBy, isStudioArtworkPath, normalizePromoCode, contactErrors, parseContact, parseQuantity, sanitizeDesignSettings, type DiscountRule } from '@/lib/orders'
 import { getCustomPrintPriceCents, normalizeSizeLabel, shippingCents } from '@/lib/pricing'
 
 const USER = '0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d'
@@ -29,6 +29,14 @@ describe('order input', () => {
     expect(parseContact({ email: ' A@B.co ', name: 'Ana', address: 'Street 1', city: 'Tirana', zip: '1001' })?.email).toBe('a@b.co')
     expect(parseContact({ email: 'nope', name: 'Ana', address: 'x', city: 'y', zip: 'z' })).toBeNull()
     expect(parseContact({ email: 'a@b.co', name: '', address: 'x', city: 'y', zip: 'z' })).toBeNull()
+  })
+  it('names each missing or invalid contact field, as checkout shows them', () => {
+    expect(contactErrors({})).toEqual({
+      email: 'Enter a valid email address', name: 'Enter your full name', address: 'Enter your street and number',
+      city: 'Enter your city', zip: 'Enter your postcode',
+    })
+    expect(contactErrors({ email: 'a@b.co', name: ' ', address: 'x', city: 'y', zip: 'z' })).toEqual({ name: 'Enter your full name' })
+    expect(contactErrors({ email: 'a@b.co', name: 'Ana', address: 'x', city: 'y', zip: 'z' })).toEqual({})
   })
   it('limits quantity to 1-10 whole items', () => {
     expect(parseQuantity(3)).toBe(3)

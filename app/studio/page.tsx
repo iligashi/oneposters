@@ -136,7 +136,7 @@ export default function StudioPage() {
             <div className={`${styles.posterFrame} ${state.frame !== 'none' ? styles.framed : ''}`} style={{ '--frame-color': frameColor } as React.CSSProperties}>
               <div className={styles.poster} onPointerDown={beginPan} onPointerMove={pan} onPointerUp={() => { drag.current = null }} onPointerCancel={() => { drag.current = null }} style={{ backgroundColor: state.accent, padding: `${state.border}px`, filter: `${filterStyle} brightness(${state.brightness}%) contrast(${state.contrast}%)`, transform: `rotate(${state.rotate}deg)`, aspectRatio: state.orientation === 'portrait' ? '4 / 5' : '5 / 4' }}>
                 <img src={state.image || demo} alt="Poster artwork preview" draggable={false} style={{ objectFit: state.fit === 'fill' ? 'cover' : 'contain', transform: `scale(${state.zoom / 100}) translate(${state.offsetX}px, ${state.offsetY}px)` }} />
-                {state.showText && <div className={styles.posterTitle} style={{ color: state.titleColor, fontFamily: state.titleFont, fontSize: `clamp(12px, ${state.titleSize / 8}cqw, 56px)`, left: `${state.titleX}%`, top: `${state.titleY}%` }}>{state.title || 'YOUR POSTER'}</div>}
+                {state.showText && <div className={styles.posterTitle} style={{ color: state.titleColor, fontFamily: state.titleFont, fontSize: `clamp(12px, ${state.titleSize / 8}cqw, 56px)`, left: `${state.titleX}%`, top: `${state.titleY}%`, transform: `translate(-${state.titleX}%, -50%)` }}>{state.title || 'YOUR POSTER'}</div>}
               </div>
             </div>
             <div className={styles.stageShadow} />

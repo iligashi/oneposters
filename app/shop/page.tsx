@@ -3,9 +3,9 @@
 import { useMemo, useState } from 'react'
 import useSWR from 'swr'
 import { ArrowRight, ChevronDown, Search, SlidersHorizontal, X } from 'lucide-react'
-import { categories, products as fallbackProducts, type Product } from '@/data/products'
+import { categories, placeholderProducts as fallbackProducts, type Product } from '@/data/products'
 import { fetchPublishedProducts, toStoreProduct } from '@/lib/catalog'
-import { FilterDrawer, Header, ProductCard, SearchPalette } from '@/components/store'
+import { FilterDrawer, Header, ProductCard, openSearch } from '@/components/store'
 import { RecentlyViewed } from '@/components/recently-viewed'
 import styles from './shop.module.css'
 
@@ -21,7 +21,6 @@ export default function ShopPage() {
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState('featured')
   const [showFilters, setShowFilters] = useState(false)
-  const [searchOpen, setSearchOpen] = useState(false)
 
   const filtered = useMemo(() => {
     const result = catalog.filter(product => {
@@ -41,7 +40,7 @@ export default function ShopPage() {
   const clearFilters = () => setFilters(initialFilters)
 
   return <main className={styles.shop}>
-    <Header onSearch={() => setSearchOpen(true)} />
+    <Header />
     <section className={styles.hero}>
       <div className={styles.heroCopy}>
         <span className={styles.eyebrow}><i /> THE PRINT COLLECTION · 2026</span>
@@ -60,7 +59,7 @@ export default function ShopPage() {
     <section id="collection" className={styles.collection}>
       <div className={styles.collectionHeading}>
         <div><span className={styles.eyebrow}>FIND YOUR FREQUENCY</span><h2>The collection<span>.</span></h2></div>
-        <button className={styles.searchTrigger} onClick={() => setSearchOpen(true)}><Search size={15} /> Search prints <span>⌘ K</span></button>
+        <button className={styles.searchTrigger} onClick={openSearch}><Search size={15} /> Search prints <span>⌘ K</span></button>
       </div>
       <div className={styles.categoryRail} aria-label="Filter by collection">
         <button className={!filters.category ? styles.categoryActive : ''} onClick={() => setFilter('category', '')}>All prints <span>{catalog.length}</span></button>
@@ -83,7 +82,6 @@ export default function ShopPage() {
     <RecentlyViewed />
     <footer className={styles.shopFooter}><span>Objects for the everyday.</span><a href="/studio">Make a print of your own <ArrowRight size={14} /></a></footer>
     {showFilters && <div className={styles.mobileFilterOverlay} onClick={() => setShowFilters(false)}><aside className={styles.mobileFilterPanel} onClick={event => event.stopPropagation()}><div className={styles.mobileFilterHead}><div><span className={styles.eyebrow}>REFINE THE EDIT</span><h2>Filters</h2></div><button onClick={() => setShowFilters(false)} aria-label="Close filters"><X size={18} /></button></div><FilterContents filters={filters} setFilter={setFilter} clear={clearFilters} priceCeiling={priceCeiling} /><button className={styles.showResults} onClick={() => setShowFilters(false)}>Show {filtered.length} prints <ArrowRight size={15} /></button></aside></div>}
-    <SearchPalette open={searchOpen} close={() => setSearchOpen(false)} />
   </main>
 }
 

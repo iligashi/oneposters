@@ -16,3 +16,11 @@
 
 
 .quick-add:disabled{opacity:.55;cursor:not-allowed}
+/* Overlays carry their own palette. Some pages (product, shop, studio) redefine --ink in their
+   CSS module but not --cream, so an overlay inheriting from the page got dark text on a dark
+   background in dark mode. Setting every variable here makes them independent of the page. */
+.cart-drawer,.filter-drawer,.search-palette,html[data-theme="light"] .cart-drawer,html[data-theme="light"] .filter-drawer,html[data-theme="light"] .search-palette{--cream:#F5EFE6;--ink:#0B0B0B;--blue:#0A14FF;--muted:#716d67;--line:#d8d1c7;color:var(--ink)}
+html[data-theme="dark"] .cart-drawer,html[data-theme="dark"] .filter-drawer,html[data-theme="dark"] .search-palette{--cream:#0B0B0B;--ink:#F5EFE6;--blue:#9AA3FF;--muted:#B6B0A7;--line:#343434;color:var(--ink)}
+.cart-drawer .shipping-track{margin-bottom:0}.cart-drawer .shipping-note{font-size:11px;margin:8px 0 18px}
+.form-grid .field-error{display:block;color:#c0392b;font-size:11px;margin-top:6px}.form-grid input[aria-invalid=true]{border-color:#c0392b}
+html[data-theme="dark"] .form-grid .field-error{color:#ff8a7a}html[data-theme="dark"] .form-grid input[aria-invalid=true]{border-color:#ff8a7a}
