@@ -13,17 +13,36 @@ npx supabase db push
 
 Or open Supabase Dashboard → SQL editor, paste a migration file and run it.
 
-## Capturing the existing schema (one-time)
+## Schema in this repo
 
-The tables were originally created in the dashboard, so the base schema is not in
-this repo yet. Capture it so the database can be reviewed and rebuilt:
+- `migrations/20261101000000_baseline.sql` is the schema as it was created by hand
+  in the dashboard, reconstructed from the production catalog. Every later
+  migration builds on it, so the migrations rebuild the database from nothing.
+  **Production already has it: never run it there.** With the Supabase CLI, mark it
+  applied once: `npx supabase migration repair --status applied 20261101000000`.
+- `schema.sql` is the full resulting schema in one readable file (tables, policies,
+  grants, functions). It is generated; do not edit it.
+- `pnpm test` builds a fresh database from the migrations with PGlite (Postgres in
+  WebAssembly, no Docker), checks it against `schema.sql`, and runs the
+  row-level security tests in `tests/db/` as anon, customers and each staff role.
+  After adding a migration, regenerate the file:
+
+  ```bash
+  UPDATE_SCHEMA=1 pnpm test tests/db
+  ```
+
+### Checking production for drift
+
+Compares the live database with `schema.sql` (read-only: catalog queries in a
+read-only transaction):
 
 ```bash
-npx supabase db dump --schema public -f supabase/schema.sql
+POSTGRES_URL=... pnpm db:drift
 ```
 
-Commit `supabase/schema.sql`. Future changes should be new files in
-`supabase/migrations/` rather than dashboard edits.
+Lines starting with `-` are in the migrations but missing from the database
+(a migration has not been applied); `+` lines exist only in the database (someone
+changed it in the dashboard). Make dashboard changes as migrations instead.
 
 ## Security model (after `20261109120000_security_hardening.sql`)
 
@@ -32,6 +51,8 @@ Commit `supabase/schema.sql`. Future changes should be new files in
 | Published products, sizes, images, categories, options, site content, published posts | read | read | read | write | write |
 | Own profile | – | read / update (not role) | read | read | write |
 | Customers, orders, order items, studio designs, social posts | – | – | read | write | write |
+| Addresses | – | own | read | write | write |
+| Payments | – | – | – | – | write |
 | Discounts | – | – | read | write | write |
 | Audit log | – | – | – | read | read |
 | Roles (`profiles.role`) | – | – | – | – | change others |
