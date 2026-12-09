@@ -8,6 +8,7 @@
 [Shop](https://oneposters.vercel.app/shop) ·
 [Studio](https://oneposters.vercel.app/studio) ·
 [Releases](https://github.com/iligashi/oneposters/releases) ·
+[Case study](docs/CASE_STUDY.md) ·
 [Contributing](CONTRIBUTING.md) ·
 [Security](SECURITY.md)
 
