@@ -182,6 +182,7 @@ instead of relying on logs.
 | Layer | Tool | What it covers |
 |---|---|---|
 | Unit | Vitest | pricing, promo rules, input parsing, upload signatures, rate limiter (including store outage), artwork access rules (7 path-manipulation cases), Blob access modes, event sanitizing and alert throttling |
+| Database | Vitest + PGlite | migrations rebuild the schema from nothing and match `supabase/schema.sql`; RLS, grants and functions as anon, customer and each staff role with and without 2FA; `create_order()`, `rate_limit_hit()`, `ops_summary()` |
 | End-to-end | Playwright (14 tests) | real production build: catalog, purchase with size choice, promo, failed order keeps the bag, price tampering, drafts, cross-origin, rate limit; admin access by role and 2FA, fulfilling an order with audit entry, creating a promo code |
 | CI | GitHub Actions | dependency audit, typecheck, unit tests, build, end-to-end job with a report on failure |
 
@@ -190,11 +191,11 @@ the PostgREST and auth APIs the app uses: filters, embedded relations, single ro
 `/auth/v1/user`. Sessions are injected the way `@supabase/ssr` stores them, so each role can be tested without
 TOTP.
 
-**Why not a local Supabase?** The base schema was created in the Supabase dashboard before migrations were kept,
-so the migrations alone cannot rebuild the database. The fake is fast (about 30 s after the build), needs no
-Docker and no secrets, and cannot touch production. **The cost** is that it can drift from real PostgREST
-behaviour, and it cannot catch drift in the real database (§7, incident 1). Moving the schema into migrations
-removes that limitation (§8).
+**Why a fake at all?** The end-to-end tests need the HTTP APIs (PostgREST, auth), which a local Supabase in Docker
+would provide. The fake is fast (about 30 s after the build), needs no Docker and no secrets, and cannot touch
+production. **The cost** is that it can drift from real PostgREST behaviour. The database itself is covered
+separately: `tests/db/` builds it from the migrations in PGlite (Postgres compiled to WebAssembly) and tests the
+real policies, grants and functions as each role (§8).
 
 ## 7. What went wrong in production, and what changed because of it
 
@@ -202,7 +203,9 @@ removes that limitation (§8).
 `invalid input value for enum payment_status: "pending"`. The live enum had been created by hand without the
 value the code wrote. The fix added the missing values idempotently (#26).
 *Lesson:* a schema that exists only in the dashboard drifts. The end-to-end fake now rejects status values
-outside the expected enums. Putting the full baseline schema under migrations is still open.
+outside the expected enums. The baseline schema is now a migration, CI rebuilds the database from it on every push, and
+`pnpm db:drift` compares production with the migrations. The first drift check found two migrations that had
+never been applied to production and two legacy policies that skipped the two-factor check (#40).
 
 **2. "Not available in the selected size" for 20 of 21 products.** Products created in the admin had no size rows,
 but the storefront showed default sizes from the sample catalog, so shoppers could pick sizes the server then
@@ -233,17 +236,15 @@ requests are squash-merged.
 
 In priority order:
 
-1. **Baseline schema in migrations.** Generate a baseline from production with `supabase db dump`, commit it, and
-   run the end-to-end tests and RLS tests against a disposable Supabase (local or branch). This closes the drift
-   behind incidents 1 and 3.
+1. ~~**Baseline schema in migrations.**~~ Done: baseline migration, PGlite database tests in CI, drift check.
 2. **Payments.** Add Stripe Checkout with webhook-driven `payment_status`, and keep `create_order()` as the single
    writer.
-3. **Link custom-print artwork to the buyer.** The order route checks that the artwork exists but not that it
-   belongs to the buyer. The risk is low, because paths contain two random UUIDs, but checkout should require the
-   uploader's session for custom prints.
+3. ~~**Link custom-print artwork to the buyer.**~~ Done: checkout requires the uploader's session for custom prints.
 4. ~~**Nonce-based CSP**~~ Done for every page with sessions or personal data; static catalog pages keep
    `'unsafe-inline'` (see §4).
-5. **Log drain or longer retention.** One hour of runtime logs on Hobby is not enough for incident review.
+5. ~~**Log drain or longer retention.**~~ Done without a paid plan: every unhandled server error is stored as a
+   `server.error` event for 90 days and shown in the admin overview. A log drain (Vercel Pro) would still add full
+   request logs.
 6. **Unique `customers.email`** after merging duplicates, so the database enforces what the code assumes.
 
 ## 9. Summary of trade-offs
