@@ -3,52 +3,50 @@ import { get } from '@vercel/blob'
 export type BlobAccess = 'public' | 'private'
 
 /**
- * Access mode for new customer studio uploads. Customer artwork is private by
- * default: it is only readable through /api/studio/artwork by its owner or
- * staff, never through a guessable public URL. STUDIO_BLOB_ACCESS=public is an
- * explicit opt-out for stores that cannot hold private blobs.
+ * Access mode for customer studio uploads. Customer artwork is private: it is
+ * only readable through /api/studio/artwork by its owner or staff, never
+ * through a guessable public URL. STUDIO_BLOB_ACCESS=public is a temporary
+ * opt-out for deployments that have no private Blob store yet.
  */
 export function studioBlobAccess(): BlobAccess {
   return process.env.STUDIO_BLOB_ACCESS === 'public' ? 'public' : 'private'
 }
 
 /**
- * Whether artwork uploaded as public before the private default may still be
- * served. On by default so existing orders keep working; set
- * STUDIO_ARTWORK_PUBLIC_FALLBACK=off once `pnpm audit:artwork --migrate`
- * reports no public artwork left, which retires the legacy path entirely.
+ * Token for the Blob store that holds customer artwork. Vercel fixes a store's
+ * access mode when it is created, so private artwork needs its own private
+ * store next to the public one for product images. Falls back to the default
+ * store when no separate studio store is configured.
  */
-export function legacyPublicFallbackEnabled(): boolean {
-  const value = process.env.STUDIO_ARTWORK_PUBLIC_FALLBACK?.trim().toLowerCase()
-  return !(value === 'off' || value === 'false' || value === '0')
+export function studioBlobToken(): string | undefined {
+  return process.env.STUDIO_BLOB_READ_WRITE_TOKEN?.trim() || process.env.BLOB_READ_WRITE_TOKEN
 }
 
 /**
- * Reads a studio artwork blob in the configured access mode. Falling back to
- * private storage is always allowed (it is never weaker); falling back to
- * public storage only while the legacy fallback is enabled.
+ * Reads a studio artwork blob from the studio store. Only the configured
+ * access mode is used, plus private storage when running with the public
+ * opt-out (private is never weaker). There is no public fallback: the audit
+ * of 2026-12-09 found no legacy public artwork in production.
  */
 export async function getStudioArtwork(pathname: string, fetchBlob: typeof get = get) {
   const primary = studioBlobAccess()
-  const modes: BlobAccess[] = [primary]
-  if (primary === 'public') modes.push('private')
-  else if (legacyPublicFallbackEnabled()) modes.push('public')
+  const modes: BlobAccess[] = primary === 'public' ? ['public', 'private'] : ['private']
+  const token = studioBlobToken()
 
   for (const access of modes) {
     try {
-      const blob = await fetchBlob(pathname, { access })
-      if (blob && blob.statusCode === 200) {
-        if (access === 'public' && primary === 'private') {
-          // Counts how often the legacy path is still needed; no customer data logged
-          console.warn('[oneposters] Served legacy public studio artwork; run pnpm audit:artwork')
-        }
-        return blob
-      }
+      const blob = await fetchBlob(pathname, { access, token })
+      if (blob && blob.statusCode === 200) return blob
     } catch {
       // try the next access mode
     }
   }
   return null
+}
+
+/** True when a Blob error means the store cannot hold private files. */
+export function isPublicOnlyStoreError(error: unknown) {
+  return error instanceof Error && /private access on a public store/i.test(error.message)
 }
 
 export const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/avif'])

@@ -2,7 +2,7 @@ import { put } from '@vercel/blob'
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { detectRasterImageType, EXTENSION_FOR_TYPE } from '@/lib/upload-validation'
-import { MAX_IMAGE_BYTES, safeFileName, studioBlobAccess } from '@/lib/blob'
+import { isPublicOnlyStoreError, MAX_IMAGE_BYTES, safeFileName, studioBlobAccess, studioBlobToken } from '@/lib/blob'
 import { crossOriginResponse, isSameOrigin, rateLimit, rateLimitResponse } from '@/lib/security'
 
 export async function POST(request: Request) {
@@ -26,9 +26,14 @@ export async function POST(request: Request) {
 
   try {
     const access = studioBlobAccess()
-    const blob = await put(`studio/${user.id}/${crypto.randomUUID()}-${safeFileName(file.name.replace(/\.[a-z0-9]{1,5}$/i, '') + '.' + EXTENSION_FOR_TYPE[imageType])}`, file, { access, addRandomSuffix: false, contentType: imageType })
+    const blob = await put(`studio/${user.id}/${crypto.randomUUID()}-${safeFileName(file.name.replace(/\.[a-z0-9]{1,5}$/i, '') + '.' + EXTENSION_FOR_TYPE[imageType])}`, file, { access, addRandomSuffix: false, contentType: imageType, token: studioBlobToken() })
     return NextResponse.json({ pathname: blob.pathname, url: access === 'public' ? blob.url : null })
   } catch (error) {
+    if (isPublicOnlyStoreError(error)) {
+      // Misconfiguration, not a customer problem: artwork must never fall back to a public store
+      console.error('[oneposters] Studio upload failed: the studio Blob store is public-only; set STUDIO_BLOB_READ_WRITE_TOKEN to a private store')
+      return NextResponse.json({ error: 'Custom uploads are temporarily unavailable. Please try again later.' }, { status: 503 })
+    }
     console.error('[oneposters] Studio upload failed:', error)
     return NextResponse.json({ error: 'Could not store the image.' }, { status: 500 })
   }

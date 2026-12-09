@@ -1,6 +1,7 @@
 import { head } from '@vercel/blob'
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { studioBlobToken } from '@/lib/blob'
 import { getCustomPrintPriceCents, normalizeSizeLabel, productFrameAddonsCents, shippingCents } from '@/lib/pricing'
 import { discountCents, discountProblem, isStudioArtworkPath, normalizePromoCode, parseContact, parseQuantity, sanitizeDesignSettings, text, type DiscountRule } from '@/lib/orders'
 import { clientIp, crossOriginResponse, isSameOrigin, rateLimit, rateLimitResponse, verifyTurnstile } from '@/lib/security'
@@ -71,7 +72,8 @@ export async function POST(request: Request) {
         const priceCents = getCustomPrintPriceCents(size, frame, paper)
         if (item.productId || priceCents === null) throw new OrderInputError('A custom print has invalid options')
         if (!isStudioArtworkPath(item.artworkPath)) throw new OrderInputError('Upload your artwork in the studio before ordering a custom print')
-        const stored = await head(item.artworkPath).catch(() => null)
+        // Artwork lives in the studio store, which may be separate from the default one
+        const stored = await head(item.artworkPath, { token: studioBlobToken() }).catch(() => null)
         if (!stored) throw new OrderInputError('We could not find the artwork for a custom print. Please upload it again')
         designs.push({ original_image_url: item.artworkPath, settings: { ...sanitizeDesignSettings(item.settings), quantity }, size_label: size, frame, paper, status: 'received' })
         return { product_id: null, title_snapshot: text(item.title, 160) || 'Custom poster', size_label: size, frame_name: frame, paper_name: paper, unit_price_cents: priceCents, quantity }
