@@ -22,6 +22,8 @@ const FAILURES = [
   ['checkout.error', 'Checkout errors shown', 'Errors a shopper saw at checkout'],
   ['upload.failed', 'Upload failures', 'Studio uploads the server could not store'],
   ['server.error', 'Server errors', 'Unhandled errors on any page or API route'],
+  ['payment.start_failed', 'Card payment not started', 'Stripe was unreachable; the order fell back to arranged payment'],
+  ['payment.rejected', 'Payments needing review', 'Stripe reported a payment that did not match its order'],
 ] as const
 
 /** Funnel and failure monitoring for the last 7 days (public.ops_summary). */

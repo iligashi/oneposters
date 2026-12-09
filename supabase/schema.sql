@@ -215,6 +215,7 @@ alter table public.orders enable row level security;
 -- grant authenticated: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant service_role: delete, insert, maintain, references, select, trigger, truncate, update
 CREATE INDEX orders_customer_idx ON public.orders USING btree (customer_id, created_at DESC);
+CREATE INDEX orders_stripe_checkout_session_idx ON public.orders USING btree (stripe_checkout_session_id) WHERE (stripe_checkout_session_id IS NOT NULL);
 CREATE TRIGGER orders_updated_at BEFORE UPDATE ON public.orders FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 create policy orders_staff_read on public.orders as permissive for select to public
   using (has_staff_role(ARRAY['owner'::text, 'manager'::text, 'support'::text]));
@@ -256,6 +257,7 @@ alter table public.payments enable row level security;
 -- grant authenticated: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant service_role: delete, insert, maintain, references, select, trigger, truncate, update
 CREATE INDEX payments_order_idx ON public.payments USING btree (order_id);
+CREATE UNIQUE INDEX payments_provider_reference_key ON public.payments USING btree (provider, provider_reference) WHERE (provider_reference IS NOT NULL);
 create policy staff_payments on public.payments as permissive for all to public
   using (has_staff_role(ARRAY['owner'::text]))
   with check (has_staff_role(ARRAY['owner'::text]));
@@ -740,6 +742,69 @@ begin
   retry_after_seconds := case when allowed then 0 else greatest(1, ceil(extract(epoch from (v_reset - now())))::integer) end;
   return next;
 end;
+$function$;
+-- grant service_role: execute
+
+CREATE OR REPLACE FUNCTION public.record_payment(p_order_id uuid, p_session_id text, p_outcome text, p_payment_intent_id text DEFAULT NULL::text, p_amount_cents integer DEFAULT NULL::integer, p_currency text DEFAULT NULL::text)
+ RETURNS text
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_order public.orders%rowtype;
+begin
+  if p_outcome not in ('paid', 'failed', 'refunded') then
+    raise exception 'invalid payment outcome %', p_outcome;
+  end if;
+
+  select * into v_order from public.orders where id = p_order_id for update;
+  if not found then
+    return 'unknown_order';
+  end if;
+  if v_order.stripe_checkout_session_id is distinct from p_session_id then
+    return 'session_mismatch';
+  end if;
+
+  if p_outcome = 'paid' then
+    if v_order.payment_status = 'paid' then
+      return 'duplicate';
+    end if;
+    if p_amount_cents is distinct from v_order.total_cents
+       or upper(coalesce(p_currency, '')) <> upper(v_order.currency) then
+      return 'amount_mismatch';
+    end if;
+    update public.orders
+    set payment_status = 'paid',
+        status = case when status = 'pending' then 'paid'::public.order_status else status end,
+        stripe_payment_intent_id = p_payment_intent_id
+    where id = p_order_id;
+    insert into public.payments (order_id, amount_cents, currency, status, provider, provider_reference)
+    values (p_order_id, p_amount_cents, upper(p_currency), 'succeeded', 'stripe', p_payment_intent_id)
+    on conflict (provider, provider_reference) where provider_reference is not null do nothing;
+    return 'paid';
+  end if;
+
+  if p_outcome = 'failed' then
+    -- A session that expired or failed never undoes a payment that went through.
+    if v_order.payment_status = 'paid' then
+      return 'already_paid';
+    end if;
+    update public.orders set payment_status = 'failed' where id = p_order_id;
+    return 'failed';
+  end if;
+
+  -- refunded
+  if v_order.payment_status <> 'paid' then
+    return 'not_paid';
+  end if;
+  update public.orders
+  set payment_status = 'refunded', status = 'refunded'
+  where id = p_order_id;
+  update public.payments set status = 'refunded'
+  where order_id = p_order_id and provider = 'stripe';
+  return 'refunded';
+end
 $function$;
 -- grant service_role: execute
 
