@@ -235,9 +235,7 @@ In priority order:
 1. ~~**Baseline schema in migrations.**~~ Done: baseline migration, PGlite database tests in CI, drift check.
 2. **Payments.** Add Stripe Checkout with webhook-driven `payment_status`, and keep `create_order()` as the single
    writer.
-3. **Link custom-print artwork to the buyer.** The order route checks that the artwork exists but not that it
-   belongs to the buyer. The risk is low, because paths contain two random UUIDs, but checkout should require the
-   uploader's session for custom prints.
+3. ~~**Link custom-print artwork to the buyer.**~~ Done: checkout requires the uploader's session for custom prints.
 4. **Nonce-based CSP** to remove `'unsafe-inline'` from `script-src`.
 5. **Log drain or longer retention.** One hour of runtime logs on Hobby is not enough for incident review.
 6. **Unique `customers.email`** after merging duplicates, so the database enforces what the code assumes.
