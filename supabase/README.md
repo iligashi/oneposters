@@ -53,6 +53,11 @@ Commit `supabase/schema.sql`. Future changes should be new files in
   There is no public read fallback. `pnpm audit:artwork` checks that no
   artwork is publicly reachable.
 
+- Operational events (`ops_events`) are written only by route handlers with
+  the service role. Staff can read them, and `ops_summary()` (staff with 2FA
+  only) aggregates them for the admin overview. They hold no personal data
+  and are pruned after 90 days.
+
 ## Bootstrapping the first owner
 
 Run once in the SQL editor (no user JWT there, so the role guard allows it):

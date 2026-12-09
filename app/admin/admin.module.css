@@ -27,3 +27,4 @@
 .hint{border:1px dashed var(--line);padding:14px;margin:4px 0 12px;display:flex;flex-direction:column;align-items:flex-start;gap:10px}
 .hint p{margin:0;font-size:13px;color:var(--ink)}
 .hint small{color:var(--muted);font-size:11px}
+.funnelRow{position:relative;display:grid;grid-template-columns:1fr auto;gap:2px 12px;border-top:1px solid var(--line);padding:12px 0 16px}.funnelRow span{font-size:13px}.funnelRow b{font-size:20px;letter-spacing:-.04em}.funnelRow small{grid-column:1/-1;color:var(--muted);font:9px 'DM Mono',monospace}.funnelRow i{position:absolute;left:0;bottom:6px;height:3px;background:var(--blue)}

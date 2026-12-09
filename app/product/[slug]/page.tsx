@@ -12,6 +12,7 @@ import { Header, ProductCard, SearchPalette } from '@/components/store'
 import { RecentlyViewed } from '@/components/recently-viewed'
 import { trackRecentlyViewed } from '@/lib/recently-viewed'
 import styles from './product.module.css'
+import { track } from '@/lib/track'
 
 type RemoteImage = { id?: string; url: string; alt?: string | null }
 type RemoteSize = { id?: string; label: string; width_cm?: number; height_cm?: number; price_cents: number }
@@ -29,6 +30,8 @@ export default function ProductPage({ params }: { params: Promise<{ slug: string
   const { data: liveCatalog } = useSWR('published-products', fetchPublishedProducts, { revalidateOnFocus: false })
   const product = (remoteProduct ?? ((isLoading || error) ? fallback : undefined)) as ProductRecord | undefined
   const addToCart = useCartStore(state => state.add)
+  const viewedProductId = product?.id ?? product?.slug
+  useEffect(() => { if (viewedProductId) track('product.viewed', { slug }) }, [viewedProductId, slug])
   const [size, setSize] = useState('A3')
   const [frame, setFrame] = useState('none')
   const [galleryIndex, setGalleryIndex] = useState(0)

@@ -5,6 +5,7 @@ import { studioBlobToken } from '@/lib/blob'
 import { getCustomPrintPriceCents, normalizeSizeLabel, productFrameAddonsCents, shippingCents } from '@/lib/pricing'
 import { discountCents, discountProblem, isStudioArtworkPath, normalizePromoCode, parseContact, parseQuantity, sanitizeDesignSettings, text, type DiscountRule } from '@/lib/orders'
 import { clientIp, crossOriginResponse, isSameOrigin, rateLimit, rateLimitResponse, verifyTurnstile } from '@/lib/security'
+import { classifyOrder, withOutcomeEvent } from '@/lib/ops-route'
 
 type OrderItemInput = {
   productId?: unknown
@@ -33,7 +34,7 @@ type DesignRow = { original_image_url: string; settings: Record<string, unknown>
 
 class OrderInputError extends Error {}
 
-export async function POST(request: Request) {
+async function handle(request: Request) {
   if (!isSameOrigin(request)) return crossOriginResponse()
   const ip = clientIp(request)
   const limited = await rateLimit(`orders:${ip}`, 5, 10 * 60 * 1000)
@@ -145,3 +146,5 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Could not create order request' }, { status: 500 })
   }
 }
+
+export const POST = withOutcomeEvent(handle, classifyOrder)
