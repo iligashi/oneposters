@@ -4,7 +4,7 @@ import useSWR from 'swr'
 import { useEffect, useMemo, useState } from 'react'
 import { Header, ProductCard } from '@/components/store'
 import { Heart } from 'lucide-react'
-import { products, type Product } from '@/data/products'
+import { placeholderProducts as products, type Product } from '@/data/products'
 import { fetchPublishedProducts, toStoreProduct } from '@/lib/catalog'
 
 export default function WishlistPage() {

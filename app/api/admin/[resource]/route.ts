@@ -9,7 +9,9 @@ type ResourceConfig = {
   writable: readonly string[]
   /** Query-string filters allowed on GET (exact match). */
   filters?: readonly string[]
+  /** Column to sort by; must exist on the table (tests/admin-resources.test.ts checks). */
   orderBy?: string
+  ascending?: boolean
   key?: 'id' | 'key'
   read?: StaffRole[]
   write?: StaffRole[]
@@ -27,9 +29,9 @@ const resources: Record<string, ResourceConfig> = {
   order_items: { table: 'order_items', writable: [], filters: ['order_id'] },
   customers: { table: 'customers', writable: ['email', 'name', 'phone', 'notes', 'tags'], filters: ['id', 'email'] },
   designs: { table: 'studio_designs', writable: ['status', 'print_file_url', 'mockup_url'], filters: ['customer_id', 'order_id', 'status'], orderBy: 'created_at' },
-  discounts: { table: 'discounts', writable: ['code', 'type', 'value', 'min_order_cents', 'usage_limit', 'starts_at', 'ends_at', 'active'], orderBy: 'created_at', read: EDITOR_ROLES },
+  discounts: { table: 'discounts', writable: ['code', 'type', 'value', 'min_order_cents', 'usage_limit', 'starts_at', 'ends_at', 'active'], orderBy: 'code', ascending: true, read: EDITOR_ROLES },
   posts: { table: 'posts', writable: ['title', 'slug', 'body', 'cover_url', 'status', 'publish_at'], filters: ['status'], orderBy: 'created_at' },
-  social_posts: { table: 'social_posts', writable: ['caption', 'image_url', 'scheduled_at', 'status', 'product_id'], orderBy: 'created_at' },
+  social_posts: { table: 'social_posts', writable: ['caption', 'image_url', 'scheduled_at', 'status', 'product_id'], orderBy: 'scheduled_at' },
   site_content: { table: 'site_content', writable: ['key', 'value'], key: 'key' },
   staff: { table: 'profiles', writable: ['role'], filters: ['role', 'email'], read: ['owner'], write: ['owner'], select: 'id, full_name, email, role' },
   audit_log: { table: 'audit_log', writable: [], filters: ['entity_type', 'entity_id', 'actor_id'], orderBy: 'created_at', read: EDITOR_ROLES },
@@ -94,7 +96,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ reso
     if (value) query = query.eq(field, value)
   }
   if (resource === 'staff' && !url.searchParams.get('role')) query = query.in('role', ['owner', 'manager', 'support'])
-  if (cfg.orderBy) query = query.order(cfg.orderBy, { ascending: false })
+  if (cfg.orderBy) query = query.order(cfg.orderBy, { ascending: cfg.ascending ?? false, nullsFirst: false })
   else if (resource === 'product_images') query = query.order('sort_order', { ascending: true })
   else if (resource === 'customers') query = query.order('email', { ascending: true })
 

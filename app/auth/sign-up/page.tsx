@@ -5,8 +5,8 @@ import Link from 'next/link'
 import { createClient } from '@/lib/supabase/client'
 import { Turnstile, turnstileSiteKey } from '@/components/turnstile'
 import styles from '../auth.module.css'
+import { MIN_PASSWORD, authCallbackUrl } from '@/lib/auth-rules'
 
-const MIN_PASSWORD = 10
 
 export default function SignUpPage() {
   const [email, setEmail] = useState('')
@@ -26,7 +26,7 @@ export default function SignUpPage() {
       email,
       password,
       options: {
-        emailRedirectTo: process.env.NEXT_PUBLIC_DEV_SUPABASE_REDIRECT_URL ?? `${window.location.origin}/auth/callback`,
+        emailRedirectTo: authCallbackUrl(),
         ...(captchaToken ? { captchaToken } : {}),
       },
     })

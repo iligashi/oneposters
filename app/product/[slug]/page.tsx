@@ -5,10 +5,10 @@ import Link from 'next/link'
 import useSWR from 'swr'
 import { ArrowLeft, ArrowRight, Check, Heart, Image as ImageIcon, ShieldCheck, Truck } from 'lucide-react'
 import { notFound } from 'next/navigation'
-import { getProduct, products, type Product } from '@/data/products'
+import { getProduct, placeholderProducts, type Product } from '@/data/products'
 import { useCartStore } from '@/lib/cart-store'
 import { fetchPublishedProduct, fetchPublishedProducts, toStoreProduct } from '@/lib/catalog'
-import { Header, ProductCard, SearchPalette } from '@/components/store'
+import { Header, ProductCard } from '@/components/store'
 import { RecentlyViewed } from '@/components/recently-viewed'
 import { trackRecentlyViewed } from '@/lib/recently-viewed'
 import styles from './product.module.css'
@@ -28,7 +28,10 @@ export default function ProductPage({ params }: { params: Promise<{ slug: string
   const fallback = getProduct(slug)
   // Same cache key as the shop, so this is usually already loaded.
   const { data: liveCatalog } = useSWR('published-products', fetchPublishedProducts, { revalidateOnFocus: false })
-  const product = (remoteProduct ?? ((isLoading || error) ? fallback : undefined)) as ProductRecord | undefined
+  // The built-in catalog is only a fallback for when the database cannot be reached: its prices
+  // and ids are not the ones the order API uses, so it is shown read-only and never while loading.
+  const product = (remoteProduct ?? (error ? fallback : undefined)) as ProductRecord | undefined
+  const offline = !remoteProduct
   const addToCart = useCartStore(state => state.add)
   const viewedProductId = product?.id ?? product?.slug
   useEffect(() => { if (viewedProductId) track('product.viewed', { slug }) }, [viewedProductId, slug])
@@ -36,7 +39,6 @@ export default function ProductPage({ params }: { params: Promise<{ slug: string
   const [frame, setFrame] = useState('none')
   const [galleryIndex, setGalleryIndex] = useState(0)
   const [liked, setLiked] = useState(false)
-  const [searchOpen, setSearchOpen] = useState(false)
   const [detailTab, setDetailTab] = useState<'story' | 'print' | 'delivery'>('story')
   const [openFaq, setOpenFaq] = useState<string | null>(null)
 
@@ -49,12 +51,12 @@ export default function ProductPage({ params }: { params: Promise<{ slug: string
     return (product?.sizes || []).map(label => ({ label, dimensions: dimensions[label] || label, price: (product?.price || 32) + (sizeAddons[label] || 0) }))
   }, [product])
   const activeSize = sizeOptions.find(option => option.label === size) || sizeOptions[0]
-  // A product loaded from the database without any sizes cannot be priced or ordered.
-  const unavailable = Boolean(remoteProduct) && sizeOptions.length === 0
+  // Not orderable without database prices: offline (fallback shown) or a product with no sizes.
+  const unavailable = offline || sizeOptions.length === 0
   const activeFrame = frames.find(option => option.value === frame) || frames[0]
   const price = (activeSize?.price ?? product?.price ?? 32) + activeFrame.price
   const images = product ? (product.product_images?.length ? product.product_images.map(image => ({ src: image.url, alt: image.alt || product.title })) : [{ src: product.image, alt: product.title }]) : []
-  const relatedSource: Product[] = liveCatalog !== undefined ? liveCatalog.map(toStoreProduct) : products
+  const relatedSource: Product[] = liveCatalog !== undefined ? liveCatalog.map(toStoreProduct) : placeholderProducts
   const related = relatedSource.filter(item => item.category === product?.category && item.slug !== slug).slice(0, 4)
 
   useEffect(() => {
@@ -81,7 +83,7 @@ export default function ProductPage({ params }: { params: Promise<{ slug: string
   }
 
   return <main className={styles.productPage}>
-    <Header onSearch={() => setSearchOpen(true)} />
+    <Header />
     <div className={styles.breadcrumb}><Link href="/shop"><ArrowLeft size={13} /> All prints</Link><span>/</span><span>{product.category}</span><span>/</span><span>{product.title}</span></div>
     <section className={styles.productLayout}>
       <div className={styles.gallery}>
@@ -92,9 +94,9 @@ export default function ProductPage({ params }: { params: Promise<{ slug: string
 
       <div className={styles.info}>
         <div className={styles.titleBlock}><span className={styles.eyebrow}>{product.category} <i>·</i> ONEPOSTERS EDITION</span><div className={styles.titleRow}><h1>{product.title}</h1><button className={`${styles.wishlist} ${liked ? styles.wishlisted : ''}`} onClick={toggleWishlist} aria-label={liked ? 'Remove from wishlist' : 'Save to wishlist'}><Heart size={18} fill={liked ? 'currentColor' : 'none'} /></button></div><p>{product.description}</p></div>
-        <div className={styles.priceLine}><strong>€{price.toFixed(2)}</strong><span>Shipping calculated at checkout</span></div>
+        <div className={styles.priceLine}><strong>{offline ? '' : `€${price.toFixed(2)}`}</strong><span>Shipping calculated at checkout</span></div>
 
-        <section className={styles.optionBlock}><div className={styles.optionHeading}><h2>Choose your size</h2><button onClick={() => setOpenFaq(openFaq === 'size' ? null : 'size')}>Size guide <ArrowRight size={12} /></button></div>{unavailable && <p className={styles.sizeHelp}>This print isn't available to order right now. Please check back soon.</p>}<div className={styles.sizeChoices}>{sizeOptions.map(option => <button key={option.label} className={activeSize?.label === option.label ? styles.sizeSelected : ''} onClick={() => setSize(option.label)}><span className={styles.sizeName}>{option.label}</span><span className={styles.sizeDimensions}>{option.dimensions}</span><span className={styles.sizePrice}>€{option.price.toFixed(2)}</span></button>)}</div>{openFaq === 'size' && <p className={styles.sizeHelp}>All measurements refer to the finished print. Choose a size that leaves room for a frame or mat if you plan to add one.</p>}</section>
+        <section className={styles.optionBlock}><div className={styles.optionHeading}><h2>Choose your size</h2><button onClick={() => setOpenFaq(openFaq === 'size' ? null : 'size')}>Size guide <ArrowRight size={12} /></button></div>{unavailable && <p className={styles.sizeHelp}>{offline ? "We couldn't load this print's prices. Refresh the page to try again." : "This print isn't available to order right now. Please check back soon."}</p>}<div className={styles.sizeChoices}>{sizeOptions.map(option => <button key={option.label} className={activeSize?.label === option.label ? styles.sizeSelected : ''} onClick={() => setSize(option.label)}><span className={styles.sizeName}>{option.label}</span><span className={styles.sizeDimensions}>{option.dimensions}</span>{!offline && <span className={styles.sizePrice}>€{option.price.toFixed(2)}</span>}</button>)}</div>{openFaq === 'size' && <p className={styles.sizeHelp}>All measurements refer to the finished print. Choose a size that leaves room for a frame or mat if you plan to add one.</p>}</section>
 
         <section className={styles.optionBlock}><div className={styles.optionHeading}><h2>Frame</h2><span className={styles.quietLabel}>Optional</span></div><div className={styles.frameChoices}>{frames.map(option => <button key={option.value} className={frame === option.value ? styles.frameSelected : ''} onClick={() => setFrame(option.value)}><span className={`${styles.frameSample} ${styles[`frame_${option.value}`]}`}><i /></span><span>{option.name}</span><small>{option.price ? `+€${option.price}` : 'Print only'}</small></button>)}</div></section>
 
@@ -113,7 +115,6 @@ export default function ProductPage({ params }: { params: Promise<{ slug: string
     {related.length > 0 && <section className={styles.related}><div className={styles.relatedHeading}><div><span className={styles.eyebrow}>KEEP LOOKING</span><h2>Works well <em>with.</em></h2></div><Link href="/shop">All prints <ArrowRight size={14} /></Link></div><div className={styles.relatedGrid}>{related.map(item => <ProductCard key={item.slug} product={item} layoutId={false} />)}</div></section>}
     <RecentlyViewed excludeSlug={slug} />
     <div className={styles.mobileBuy}><div><span>Total</span><strong>€{price.toFixed(2)}</strong></div><button onClick={add} disabled={unavailable}>{unavailable ? 'Unavailable' : <>Add to bag <ArrowRight size={15} /></>}</button></div>
-    <SearchPalette open={searchOpen} close={() => setSearchOpen(false)} />
   </main>
 }
 
