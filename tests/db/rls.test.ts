@@ -224,3 +224,56 @@ describe('shared rate limits and monitoring', () => {
       .rejects.toThrow(/permission denied/)
   })
 })
+
+describe('record_payment() (Stripe webhook, service role only)', () => {
+  let paidOrder: string
+  const record = (args: { order: string; session?: string; outcome: string; amount?: number | null; currency?: string | null; intent?: string }) =>
+    as(db, service, async (tx) => (await rows<{ r: string }>(tx,
+      `select public.record_payment($1, $2, $3, $4, $5, $6) r`,
+      [args.order, args.session ?? 'cs_test_1', args.outcome, args.intent ?? 'pi_1', args.amount ?? null, args.currency ?? null]))[0].r)
+
+  beforeAll(async () => {
+    const order = await rows<{ id: string }>(db, `insert into public.orders (total_cents, currency, payment_status, stripe_checkout_session_id)
+      values (3690, 'EUR', 'pending', 'cs_test_1') returning id`)
+    paidOrder = order[0].id
+  })
+
+  it('cannot be called with the public key or a user session', async () => {
+    await expect(as(db, anon, (tx) => tx.query(`select public.record_payment($1, 'cs_test_1', 'paid')`, [paidOrder])))
+      .rejects.toThrow(/permission denied/)
+    await expect(as(db, user('owner'), (tx) => tx.query(`select public.record_payment($1, 'cs_test_1', 'paid')`, [paidOrder])))
+      .rejects.toThrow(/permission denied/)
+  })
+
+  it('refuses a session or amount that does not match the order', async () => {
+    expect(await record({ order: paidOrder, session: 'cs_other', outcome: 'paid', amount: 3690, currency: 'eur' })).toBe('session_mismatch')
+    expect(await record({ order: paidOrder, outcome: 'paid', amount: 100, currency: 'eur' })).toBe('amount_mismatch')
+    expect(await record({ order: paidOrder, outcome: 'paid', amount: 3690, currency: 'usd' })).toBe('amount_mismatch')
+  })
+
+  it('marks the order paid once, however often Stripe retries', async () => {
+    expect(await record({ order: paidOrder, outcome: 'paid', amount: 3690, currency: 'eur' })).toBe('paid')
+    expect(await record({ order: paidOrder, outcome: 'paid', amount: 3690, currency: 'eur' })).toBe('duplicate')
+    const order = await rows<{ status: string; payment_status: string; stripe_payment_intent_id: string }>(db,
+      `select status, payment_status, stripe_payment_intent_id from public.orders where id = $1`, [paidOrder])
+    expect(order[0]).toEqual({ status: 'paid', payment_status: 'paid', stripe_payment_intent_id: 'pi_1' })
+    const payments = await rows<{ n: number }>(db, `select count(*)::int n from public.payments where order_id = $1`, [paidOrder])
+    expect(payments[0].n).toBe(1)
+  })
+
+  it('never lets a late "expired" event undo a payment', async () => {
+    expect(await record({ order: paidOrder, outcome: 'failed' })).toBe('already_paid')
+  })
+
+  it('records a full refund', async () => {
+    expect(await record({ order: paidOrder, outcome: 'refunded' })).toBe('refunded')
+    const order = await rows<{ status: string; payment_status: string }>(db, `select status, payment_status from public.orders where id = $1`, [paidOrder])
+    expect(order[0]).toEqual({ status: 'refunded', payment_status: 'refunded' })
+  })
+
+  it('marks an abandoned checkout failed', async () => {
+    const order = await rows<{ id: string }>(db, `insert into public.orders (total_cents, stripe_checkout_session_id) values (500, 'cs_test_1') returning id`)
+    expect(await record({ order: order[0].id, outcome: 'failed' })).toBe('failed')
+    expect(await record({ order: '30000000-0000-4000-8000-000000000009', outcome: 'failed' })).toBe('unknown_order')
+  })
+})

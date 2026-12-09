@@ -18,7 +18,7 @@ the end-to-end tests (#34) and the monitoring (#35).
 | Small team, no dedicated backend service | Postgres (Supabase) is the backend. Rules that must always hold live in the database (RLS, functions, triggers), not only in application code. |
 | The browser holds a public Supabase key | Anything the anon key can do, anyone can do. The public can only **read published catalog data**; every write goes through a server route. |
 | Serverless hosting (Vercel) | No shared memory between requests or instances. Rate limits, sessions and counters must live in the database. |
-| No card payments yet | Checkout records an **order request** (`payment_status = pending`) and the shop arranges payment. No card data ever reaches the app. |
+| Card data is high-risk to handle | Payment happens on Stripe's hosted checkout. The app only ever sees the outcome, through a signed webhook. Without Stripe configured, checkout records an **order request** and payment is arranged by hand. |
 | Customer artwork is personal content | Uploaded artwork must not be reachable through a public or guessable URL. |
 
 ## 2. Architecture
@@ -87,8 +87,10 @@ Decisions:
   service role. Anonymous users have no write access to `customers`, `orders` or `order_items` at all, which
   removes a whole class of RLS mistakes. The discount usage counter is incremented in the same transaction, so a
   limited code cannot be over-redeemed by concurrent checkouts.
-- **Orders are requests, not payments.** This is a deliberate scope cut: there is no PCI scope and no webhook
-  reconciliation yet. The cost is manual payment handling. Stripe is the next step (§8).
+- **Stripe reports the outcome; the browser never does.** After `create_order()` the route opens a hosted
+  Checkout Session at the server's prices. The customer's return to the confirmation page changes nothing. The order
+  becomes paid only when the signed webhook calls `record_payment()`, which locks the order and checks the session
+  id, amount and currency. If Stripe is unreachable the order is kept and payment is arranged by hand.
 
 ## 4. Security decisions
 
@@ -233,8 +235,9 @@ requests are squash-merged.
 In priority order:
 
 1. ~~**Baseline schema in migrations.**~~ Done: baseline migration, PGlite database tests in CI, drift check.
-2. **Payments.** Add Stripe Checkout with webhook-driven `payment_status`, and keep `create_order()` as the single
-   writer.
+2. ~~**Payments.**~~ Done: Stripe Checkout (hosted), outcomes only through the signed webhook and
+   `record_payment()`, which checks session, amount and currency and is idempotent. Without Stripe keys the shop
+   falls back to order requests. Open: an expired checkout does not give back a limited promo code's use.
 3. **Link custom-print artwork to the buyer.** The order route checks that the artwork exists but not that it
    belongs to the buyer. The risk is low, because paths contain two random UUIDs, but checkout should require the
    uploader's session for custom prints.
@@ -248,7 +251,7 @@ In priority order:
 |---|---|---|---|
 | Where rules live | Database (RLS, functions) plus route checks | App code only | Survives a forgotten check and direct API calls with the public key |
 | Order writes | One `security definer` function, service role only | RLS insert policies for anonymous users | No public write surface; atomic discount usage |
-| Payments | Order request, pay by arrangement | Stripe from day one | Ship sooner with no PCI scope; manual work for now |
+| Payments | Stripe Checkout (hosted page), added after launch; order requests as fallback | Card form in the app | Card data never touches the app (lowest PCI scope); the shop keeps working when Stripe is down |
 | Rate limits | Postgres fixed window with in-memory fallback | Redis or edge middleware | No new service; fails safe; one extra round trip per limited request |
 | Artwork storage | Separate private Blob store | Public store plus unguessable names | Links leak; access is checked per request |
 | E2E backend | In-memory fake Supabase | Local Supabase in Docker | Schema not yet reproducible; fast and secret-free; risk of drift |

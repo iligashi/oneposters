@@ -60,6 +60,9 @@ changed it in the dashboard). Make dashboard changes as migrations instead.
 - Every staff permission requires a two-factor (`aal2`) session. Staff enroll
   TOTP at `/admin/mfa` on first sign-in. Make sure **Auth → Multi-factor → TOTP** is
   enabled in Supabase.
+- Payment outcomes are written only by `record_payment()` (service role, called by
+  the Stripe webhook). It locks the order, checks the Checkout Session id, amount and
+  currency against it, and ignores duplicates, so retried webhooks are harmless.
 - Orders are written only by `create_order()`, which runs in one transaction and
   can only be called with the service-role key (the `/api/orders` route).
 - The audit log is append-only.

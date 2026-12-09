@@ -2,6 +2,8 @@ import { head } from '@vercel/blob'
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { studioBlobToken } from '@/lib/blob'
+import { recordEvent } from '@/lib/ops'
+import { createCheckoutSession, stripeEnabled } from '@/lib/stripe'
 import { getCustomPrintPriceCents, normalizeSizeLabel, productFrameAddonsCents, shippingCents } from '@/lib/pricing'
 import { discountCents, discountProblem, isStudioArtworkPath, normalizePromoCode, parseContact, parseQuantity, sanitizeDesignSettings, text, type DiscountRule } from '@/lib/orders'
 import { clientIp, crossOriginResponse, isSameOrigin, rateLimit, rateLimitResponse, verifyTurnstile } from '@/lib/security'
@@ -138,8 +140,27 @@ async function handle(request: Request) {
       if (error.message?.includes('discount_exhausted')) return NextResponse.json({ error: 'That promo code has been fully redeemed' }, { status: 400 })
       throw error
     }
-    const result = created as { order_number: string }
-    return NextResponse.json({ orderNumber: result.order_number, subtotalCents, shippingCents: shipping_cents, discountCents: discount_cents, totalCents: total_cents, currency: 'EUR' }, { status: 201 })
+    const result = created as { order_id: string; order_number: string }
+    const summary = { orderNumber: result.order_number, subtotalCents, shippingCents: shipping_cents, discountCents: discount_cents, totalCents: total_cents, currency: 'EUR' }
+    if (!stripeEnabled()) return NextResponse.json(summary, { status: 201 })
+
+    // Card payment: the order exists either way. If Stripe is unreachable the customer
+    // is told payment will be arranged, exactly as without Stripe.
+    try {
+      const session = await createCheckoutSession({
+        orderId: result.order_id, orderNumber: result.order_number, email: contact.email, currency: 'EUR',
+        lines: orderItems.map(item => ({ title: [item.title_snapshot, item.size_label].filter(Boolean).join(' · '), unitPriceCents: item.unit_price_cents, quantity: item.quantity })),
+        shippingCents: shipping_cents, discountCents: discount_cents, discountCode: discount?.code ?? null,
+        origin: new URL(request.url).origin,
+      })
+      const { error: linkError } = await supabase.from('orders').update({ stripe_checkout_session_id: session.id }).eq('id', result.order_id)
+      if (linkError) throw linkError
+      return NextResponse.json({ ...summary, checkoutUrl: session.url }, { status: 201 })
+    } catch (paymentError) {
+      console.error('[oneposters] Could not start card payment:', paymentError)
+      await recordEvent({ name: 'payment.start_failed', level: 'error', path: '/api/orders', props: { order_number: result.order_number, message: paymentError instanceof Error ? paymentError.message : 'unknown' } })
+      return NextResponse.json({ ...summary, paymentUnavailable: true }, { status: 201 })
+    }
   } catch (error) {
     if (error instanceof OrderInputError) return NextResponse.json({ error: error.message }, { status: 400 })
     console.error('[oneposters] Order request failed:', error)
