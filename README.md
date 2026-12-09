@@ -46,7 +46,7 @@
 | 🧾 **Checkout** | Prices recomputed on the server; each order (customer, items, designs, discount use) saved together in one database transaction |
 | 🛠️ **Staff admin** | Products, sizes and image galleries, orders with CSV export, customers, studio production queue, discounts, content, staff roles, audit log |
 | 🔐 **Security** | Postgres row-level security, owner/manager/support roles, mandatory TOTP 2FA for staff, same-origin and rate-limit checks, upload validation by file contents, CSP headers, optional Turnstile bot check |
-| ✅ **Quality** | TypeScript strict, Vitest unit tests, CI on every PR, Dependabot, preview deployment per PR |
+| ✅ **Quality** | TypeScript strict, Vitest unit tests, Playwright end-to-end tests of purchase and admin flows, CI on every PR, Dependabot, preview deployment per PR |
 
 ## Architecture
 
@@ -117,6 +117,7 @@ Every environment variable is documented in [`.env.example`](.env.example):
 | `pnpm build` · `pnpm start` | Production build · serve it |
 | `pnpm typecheck` | Type-check with `tsc --noEmit` |
 | `pnpm test` | Run the unit tests (Vitest) |
+| `pnpm test:e2e` | Run the end-to-end tests (Playwright) against a production build and an in-memory fake Supabase |
 
 ## Database
 

@@ -19,7 +19,8 @@ const contentSecurityPolicy = [
   "base-uri 'self'",
   "form-action 'self'",
   "frame-ancestors 'none'",
-  ...(isDev ? [] : ['upgrade-insecure-requests']),
+  // Not when Supabase itself is plain http (the local end-to-end test backend)
+  ...(isDev || supabaseOrigin.startsWith('http:') ? [] : ['upgrade-insecure-requests']),
 ].join('; ')
 
 const nextConfig = {

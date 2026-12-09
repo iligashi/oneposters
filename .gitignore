@@ -45,3 +45,9 @@ __v0_jsx-dev-runtime.ts
 
 # Output of scripts/audit-studio-artwork.ts
 artwork-audit-*.json
+
+# Playwright
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
