@@ -4,8 +4,9 @@ import { createClient } from '@/lib/supabase/server'
 import { detectRasterImageType, EXTENSION_FOR_TYPE } from '@/lib/upload-validation'
 import { MAX_IMAGE_BYTES, safeFileName, studioBlobAccess } from '@/lib/blob'
 import { crossOriginResponse, isSameOrigin, rateLimit, rateLimitResponse } from '@/lib/security'
+import { classifyUpload, withOutcomeEvent } from '@/lib/ops-route'
 
-export async function POST(request: Request) {
+async function handle(request: Request) {
   if (!isSameOrigin(request)) return crossOriginResponse()
   if (Number(request.headers.get('content-length') || 0) > MAX_IMAGE_BYTES + 64 * 1024) return NextResponse.json({ error: 'Upload request is too large.' }, { status: 413 })
   const supabase = await createClient()
@@ -33,3 +34,5 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Could not store the image.' }, { status: 500 })
   }
 }
+
+export const POST = withOutcomeEvent(handle, classifyUpload)

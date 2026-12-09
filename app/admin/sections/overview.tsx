@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { ChevronRight, CircleDollarSign, Package, Plus, ShoppingBag, Sparkles, Users } from 'lucide-react'
 import { api, canEdit, date, euro, list, useList, type AdminUser, type Row } from '../admin-api'
 import { Intro, Status } from '../ui'
+import { Operations } from './operations'
 import styles from '../admin.module.css'
 
 type Stats = { revenueCents: number; orders: number; pendingOrders: number; products: number; customers: number; openDesigns: number }
@@ -41,5 +42,6 @@ export function Overview({ user, go }: { user: AdminUser; go: (section: string) 
         {!designs.length && <p className={styles.helper}>No new custom prints.</p>}
       </section>
     </div>
+    <Operations />
   </>
 }
