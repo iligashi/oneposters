@@ -18,6 +18,7 @@
     "start": "next start",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "db:drift": "node scripts/schema-snapshot.mjs --check",
     "typecheck": "tsc --noEmit",
     "audit:artwork": "npx -y tsx scripts/audit-studio-artwork.ts"
   },
@@ -40,11 +41,14 @@
     "zustand": "^5.0.15"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@playwright/test": "^1.65.2",
     "@tailwindcss/postcss": "^4.3.3",
     "@types/node": "^24",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "pg": "^8.23.1",
     "postcss": "^8.5",
     "tailwindcss": "^4.3.3",
     "typescript": "5.7.3",
