@@ -5,7 +5,8 @@
  * uses (filters, embedded relations, single/maybeSingle, count, insert,
  * upsert, update, delete, the create_order and rate_limit_hit RPCs, and
  * /auth/v1/user), so the real Next.js pages and route handlers run unchanged
- * without touching a real database.
+ * without touching a real database. Like the audit triggers in the real schema,
+ * writes to audited tables append to audit_log with the caller as actor.
  *
  * Control endpoints for tests:
  *   POST /__reset   reseed every table
@@ -21,6 +22,24 @@ const ORDER_STATUSES = ['pending', 'paid', 'printing', 'shipped', 'delivered', '
 const PAYMENT_STATUSES = ['pending', 'paid', 'refunded', 'failed']
 
 let db = seed()
+
+// Mirrors the audit_changes triggers (supabase/migrations/20261212120000_payments_promos_audit.sql)
+const AUDITED = { products: 'products', product_sizes: 'product_sizes', product_images: 'product_images', frame_options: 'frame_options',
+  paper_options: 'paper_options', categories: 'categories', discounts: 'discounts', posts: 'posts', social_posts: 'social_posts',
+  site_content: 'site_content', studio_designs: 'designs', customers: 'customers', orders: 'orders', profiles: 'staff' }
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function actorOf(req) {
+  const token = (req.headers.authorization || '').replace(/^Bearer /, '')
+  try { return JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).sub ?? null } catch { return null }
+}
+
+function audit(req, table, action, before, after) {
+  if (!AUDITED[table]) return
+  const row = after ?? before
+  db.audit_log.push({ id: randomUUID(), actor_id: actorOf(req), action, entity_type: AUDITED[table], entity_id: UUID.test(String(row.id)) ? row.id : null,
+    before: before ?? null, after: after ?? null, created_at: new Date().toISOString() })
+}
 const failNext = new Set()
 
 const cors = {
@@ -190,9 +209,15 @@ const server = http.createServer(async (req, res) => {
       const upsertKey = (req.headers.prefer || '').includes('merge-duplicates') ? params.get('on_conflict') || 'id' : null
       const written = input.map((row) => {
         const existing = upsertKey && db[table].find((r) => r[upsertKey] === row[upsertKey])
-        if (existing) return Object.assign(existing, row)
+        if (existing) {
+          const before = { ...existing }
+          Object.assign(existing, row)
+          audit(req, table, 'update', before, { ...existing })
+          return existing
+        }
         const created = withDefaults(table, row)
         db[table].push(created)
+        audit(req, table, 'insert', null, { ...created })
         return created
       })
       return respondRows(req, res, table, written, new URLSearchParams({ select: params.get('select') || '*' }))
@@ -201,14 +226,20 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'PATCH') {
       const body = await readBody(req)
       const rows = filterRows(table, params)
-      for (const row of rows) Object.assign(row, body, row.updated_at ? { updated_at: new Date().toISOString() } : {})
+      for (const row of rows) {
+        const before = { ...row }
+        Object.assign(row, body, row.updated_at ? { updated_at: new Date().toISOString() } : {})
+        audit(req, table, 'update', before, { ...row })
+      }
       return respondRows(req, res, table, rows, new URLSearchParams({ select: params.get('select') || '*' }))
     }
 
     if (req.method === 'DELETE') {
-      const doomed = new Set(filterRows(table, params))
-      db[table] = db[table].filter((row) => !doomed.has(row))
-      return send(res, 204)
+      const doomed = filterRows(table, params)
+      db[table] = db[table].filter((row) => !doomed.includes(row))
+      for (const row of doomed) audit(req, table, 'delete', { ...row }, null)
+      if (!(req.headers.prefer || '').includes('return=representation')) return send(res, 204)
+      return respondRows(req, res, table, doomed, new URLSearchParams({ select: params.get('select') || '*' }))
     }
 
     return send(res, 405, { message: 'method not allowed' })

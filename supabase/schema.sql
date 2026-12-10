@@ -43,12 +43,10 @@ create table public.audit_log (  -- columns sorted by name
   constraint audit_log_pkey PRIMARY KEY (id)
 );
 alter table public.audit_log enable row level security;
--- grant anon: insert, maintain, references, select, trigger
--- grant authenticated: insert, maintain, references, select, trigger
+-- grant anon: maintain, references, select, trigger
+-- grant authenticated: maintain, references, select, trigger
 -- grant service_role: delete, insert, maintain, references, select, trigger, truncate, update
 CREATE INDEX audit_entity_idx ON public.audit_log USING btree (entity_type, entity_id, created_at DESC);
-create policy audit_log_append on public.audit_log as permissive for insert to public
-  with check ((has_staff_role(ARRAY['owner'::text, 'manager'::text, 'support'::text]) AND (actor_id = auth.uid())));
 create policy audit_log_read on public.audit_log as permissive for select to public
   using (has_staff_role(ARRAY['owner'::text, 'manager'::text]));
 
@@ -64,6 +62,7 @@ alter table public.categories enable row level security;
 -- grant anon: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant authenticated: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant service_role: delete, insert, maintain, references, select, trigger, truncate, update
+CREATE TRIGGER audit_changes AFTER INSERT OR DELETE OR UPDATE ON public.categories FOR EACH ROW EXECUTE FUNCTION audit_row_change('categories');
 create policy categories_read on public.categories as permissive for select to public
   using (true);
 create policy categories_write on public.categories as permissive for all to public
@@ -78,6 +77,8 @@ create table public.customers (  -- columns sorted by name
   phone text,
   profile_id uuid,
   tags text[] default '{}'::text[] not null,
+  constraint customers_email_key UNIQUE (email),
+  constraint customers_email_normalized CHECK (((email = lower(btrim(email))) AND (email <> ''::text))),
   constraint customers_pkey PRIMARY KEY (id),
   constraint customers_profile_id_fkey FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE SET NULL
 );
@@ -85,8 +86,10 @@ alter table public.customers enable row level security;
 -- grant anon: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant authenticated: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant service_role: delete, insert, maintain, references, select, trigger, truncate, update
-CREATE INDEX customers_email_lower_idx ON public.customers USING btree (lower(email));
 CREATE INDEX customers_profile_idx ON public.customers USING btree (profile_id);
+CREATE TRIGGER audit_changes AFTER UPDATE ON public.customers FOR EACH ROW WHEN ((old.* IS DISTINCT FROM new.*)) EXECUTE FUNCTION audit_row_change('customers');
+CREATE TRIGGER audit_deletes AFTER DELETE ON public.customers FOR EACH ROW EXECUTE FUNCTION audit_row_change('customers');
+CREATE TRIGGER customers_normalize_email BEFORE INSERT OR UPDATE OF email ON public.customers FOR EACH ROW EXECUTE FUNCTION normalize_customer_email();
 create policy customers_staff_read on public.customers as permissive for select to public
   using (has_staff_role(ARRAY['owner'::text, 'manager'::text, 'support'::text]));
 create policy customers_staff_write on public.customers as permissive for all to public
@@ -111,6 +114,7 @@ alter table public.discounts enable row level security;
 -- grant anon: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant authenticated: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant service_role: delete, insert, maintain, references, select, trigger, truncate, update
+CREATE TRIGGER audit_changes AFTER INSERT OR DELETE OR UPDATE ON public.discounts FOR EACH ROW EXECUTE FUNCTION audit_row_change('discounts');
 create policy discounts_staff_read on public.discounts as permissive for select to public
   using (has_staff_role(ARRAY['owner'::text, 'manager'::text, 'support'::text]));
 create policy discounts_staff_write on public.discounts as permissive for all to public
@@ -129,6 +133,7 @@ alter table public.frame_options enable row level security;
 -- grant anon: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant authenticated: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant service_role: delete, insert, maintain, references, select, trigger, truncate, update
+CREATE TRIGGER audit_changes AFTER INSERT OR DELETE OR UPDATE ON public.frame_options FOR EACH ROW EXECUTE FUNCTION audit_row_change('frame_options');
 create policy frame_options_read on public.frame_options as permissive for select to public
   using (true);
 create policy frame_options_write on public.frame_options as permissive for all to public
@@ -192,6 +197,8 @@ create table public.orders (  -- columns sorted by name
   customer_id uuid,
   discount_cents integer default 0 not null,
   discount_code text,
+  discount_id uuid,
+  discount_released_at timestamp with time zone,
   id uuid default gen_random_uuid() not null,
   notes text,
   order_number text default ('OP-'::text || upper(substr((gen_random_uuid())::text, 1, 8))) not null,
@@ -207,6 +214,7 @@ create table public.orders (  -- columns sorted by name
   tracking_number text,
   updated_at timestamp with time zone default now() not null,
   constraint orders_customer_id_fkey FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL,
+  constraint orders_discount_id_fkey FOREIGN KEY (discount_id) REFERENCES discounts(id) ON DELETE SET NULL,
   constraint orders_order_number_key UNIQUE (order_number),
   constraint orders_pkey PRIMARY KEY (id)
 );
@@ -215,7 +223,10 @@ alter table public.orders enable row level security;
 -- grant authenticated: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant service_role: delete, insert, maintain, references, select, trigger, truncate, update
 CREATE INDEX orders_customer_idx ON public.orders USING btree (customer_id, created_at DESC);
+CREATE INDEX orders_discount_idx ON public.orders USING btree (discount_id) WHERE (discount_id IS NOT NULL);
 CREATE INDEX orders_stripe_checkout_session_idx ON public.orders USING btree (stripe_checkout_session_id) WHERE (stripe_checkout_session_id IS NOT NULL);
+CREATE TRIGGER audit_changes AFTER UPDATE ON public.orders FOR EACH ROW WHEN (((old.status IS DISTINCT FROM new.status) OR (old.payment_status IS DISTINCT FROM new.payment_status) OR (old.tracking_number IS DISTINCT FROM new.tracking_number) OR (old.notes IS DISTINCT FROM new.notes))) EXECUTE FUNCTION audit_row_change('orders');
+CREATE TRIGGER orders_discount_reservation BEFORE UPDATE OF payment_status, status ON public.orders FOR EACH ROW EXECUTE FUNCTION track_discount_reservation();
 CREATE TRIGGER orders_updated_at BEFORE UPDATE ON public.orders FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 create policy orders_staff_read on public.orders as permissive for select to public
   using (has_staff_role(ARRAY['owner'::text, 'manager'::text, 'support'::text]));
@@ -234,6 +245,7 @@ alter table public.paper_options enable row level security;
 -- grant anon: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant authenticated: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant service_role: delete, insert, maintain, references, select, trigger, truncate, update
+CREATE TRIGGER audit_changes AFTER INSERT OR DELETE OR UPDATE ON public.paper_options FOR EACH ROW EXECUTE FUNCTION audit_row_change('paper_options');
 create policy paper_options_read on public.paper_options as permissive for select to public
   using (true);
 create policy paper_options_write on public.paper_options as permissive for all to public
@@ -280,6 +292,7 @@ alter table public.posts enable row level security;
 -- grant anon: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant authenticated: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant service_role: delete, insert, maintain, references, select, trigger, truncate, update
+CREATE TRIGGER audit_changes AFTER INSERT OR DELETE OR UPDATE ON public.posts FOR EACH ROW EXECUTE FUNCTION audit_row_change('posts');
 create policy posts_read on public.posts as permissive for select to public
   using ((((status)::text = 'published'::text) OR has_staff_role(ARRAY['owner'::text, 'manager'::text, 'support'::text])));
 create policy posts_write on public.posts as permissive for all to public
@@ -300,6 +313,7 @@ alter table public.product_images enable row level security;
 -- grant authenticated: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant service_role: delete, insert, maintain, references, select, trigger, truncate, update
 CREATE INDEX product_images_product_idx ON public.product_images USING btree (product_id, sort_order);
+CREATE TRIGGER audit_changes AFTER INSERT OR DELETE OR UPDATE ON public.product_images FOR EACH ROW EXECUTE FUNCTION audit_row_change('product_images');
 create policy product_images_read on public.product_images as permissive for select to public
   using ((has_staff_role(ARRAY['owner'::text, 'manager'::text, 'support'::text]) OR (EXISTS ( SELECT 1
    FROM products p
@@ -323,6 +337,7 @@ alter table public.product_sizes enable row level security;
 -- grant authenticated: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant service_role: delete, insert, maintain, references, select, trigger, truncate, update
 CREATE INDEX product_sizes_product_idx ON public.product_sizes USING btree (product_id);
+CREATE TRIGGER audit_changes AFTER INSERT OR DELETE OR UPDATE ON public.product_sizes FOR EACH ROW EXECUTE FUNCTION audit_row_change('product_sizes');
 create policy product_sizes_read on public.product_sizes as permissive for select to public
   using ((has_staff_role(ARRAY['owner'::text, 'manager'::text, 'support'::text]) OR (EXISTS ( SELECT 1
    FROM products p
@@ -357,6 +372,7 @@ alter table public.products enable row level security;
 -- grant service_role: delete, insert, maintain, references, select, trigger, truncate, update
 CREATE INDEX products_category_idx ON public.products USING btree (category_id);
 CREATE INDEX products_status_idx ON public.products USING btree (status);
+CREATE TRIGGER audit_changes AFTER INSERT OR DELETE OR UPDATE ON public.products FOR EACH ROW EXECUTE FUNCTION audit_row_change('products');
 CREATE TRIGGER products_updated_at BEFORE UPDATE ON public.products FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 create policy products_read on public.products as permissive for select to public
   using ((((status)::text = 'published'::text) OR has_staff_role(ARRAY['owner'::text, 'manager'::text, 'support'::text])));
@@ -377,6 +393,7 @@ alter table public.profiles enable row level security;
 -- grant anon: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant authenticated: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant service_role: delete, insert, maintain, references, select, trigger, truncate, update
+CREATE TRIGGER audit_role_changes AFTER UPDATE ON public.profiles FOR EACH ROW WHEN ((old.role IS DISTINCT FROM new.role)) EXECUTE FUNCTION audit_row_change('staff');
 CREATE TRIGGER guard_profile_role BEFORE INSERT OR UPDATE ON public.profiles FOR EACH ROW EXECUTE FUNCTION guard_profile_role();
 create policy profiles_insert_self on public.profiles as permissive for insert to public
   with check ((id = auth.uid()));
@@ -406,6 +423,7 @@ alter table public.site_content enable row level security;
 -- grant anon: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant authenticated: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant service_role: delete, insert, maintain, references, select, trigger, truncate, update
+CREATE TRIGGER audit_changes AFTER INSERT OR DELETE OR UPDATE ON public.site_content FOR EACH ROW EXECUTE FUNCTION audit_row_change('site_content');
 create policy site_content_read on public.site_content as permissive for select to public
   using (true);
 create policy site_content_write on public.site_content as permissive for all to public
@@ -426,6 +444,7 @@ alter table public.social_posts enable row level security;
 -- grant anon: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant authenticated: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant service_role: delete, insert, maintain, references, select, trigger, truncate, update
+CREATE TRIGGER audit_changes AFTER INSERT OR DELETE OR UPDATE ON public.social_posts FOR EACH ROW EXECUTE FUNCTION audit_row_change('social_posts');
 create policy social_posts_staff_read on public.social_posts as permissive for select to public
   using (has_staff_role(ARRAY['owner'::text, 'manager'::text, 'support'::text]));
 create policy social_posts_staff_write on public.social_posts as permissive for all to public
@@ -455,6 +474,7 @@ alter table public.studio_designs enable row level security;
 -- grant authenticated: delete, insert, maintain, references, select, trigger, truncate, update
 -- grant service_role: delete, insert, maintain, references, select, trigger, truncate, update
 CREATE INDEX designs_customer_idx ON public.studio_designs USING btree (customer_id, created_at DESC);
+CREATE TRIGGER audit_changes AFTER DELETE OR UPDATE ON public.studio_designs FOR EACH ROW EXECUTE FUNCTION audit_row_change('designs');
 create policy studio_designs_staff_read on public.studio_designs as permissive for select to public
   using (has_staff_role(ARRAY['owner'::text, 'manager'::text, 'support'::text]));
 create policy studio_designs_staff_write on public.studio_designs as permissive for all to public
@@ -481,6 +501,54 @@ CREATE TRIGGER on_auth_user_created AFTER INSERT ON auth.users FOR EACH ROW EXEC
 
 -- Functions
 
+CREATE OR REPLACE FUNCTION public.abandon_order(p_order_id uuid)
+ RETURNS text
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_order public.orders%rowtype;
+begin
+  select * into v_order from public.orders where id = p_order_id for update;
+  if not found then
+    return 'unknown_order';
+  end if;
+  if v_order.payment_status not in ('pending', 'unpaid') then
+    return 'not_pending';
+  end if;
+  update public.orders set payment_status = 'failed', status = 'cancelled' where id = p_order_id;
+  return 'abandoned';
+end
+$function$;
+-- grant service_role: execute
+
+CREATE OR REPLACE FUNCTION public.audit_row_change()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  v_row jsonb := case when tg_op = 'DELETE' then to_jsonb(old) else to_jsonb(new) end;
+  v_id uuid;
+begin
+  if (v_row ->> 'id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+    v_id := (v_row ->> 'id')::uuid;
+  end if;
+  insert into public.audit_log (actor_id, action, entity_type, entity_id, before, after)
+  values (
+    auth.uid(),  -- null for the service role: Stripe webhooks, checkout
+    lower(tg_op),
+    tg_argv[0],
+    v_id,
+    case when tg_op in ('UPDATE', 'DELETE') then to_jsonb(old) end,
+    case when tg_op in ('INSERT', 'UPDATE') then to_jsonb(new) end);
+  return null;
+end
+$function$;
+-- grant service_role: execute
+
 CREATE OR REPLACE FUNCTION public.create_order(p_customer jsonb, p_order jsonb, p_items jsonb, p_designs jsonb DEFAULT '[]'::jsonb, p_discount_id text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -488,8 +556,8 @@ CREATE OR REPLACE FUNCTION public.create_order(p_customer jsonb, p_order jsonb, 
  SET search_path TO 'public'
 AS $function$
 declare
-  v_email text := lower(trim(p_customer ->> 'email'));
-  v_name text := nullif(trim(p_customer ->> 'name'), '');
+  v_email text := lower(btrim(p_customer ->> 'email'));
+  v_name text := nullif(btrim(p_customer ->> 'name'), '');
   v_customer_id public.customers.id%type;
   v_order_id public.orders.id%type;
   v_order_number public.orders.order_number%type;
@@ -513,29 +581,19 @@ begin
     update public.discounts set used_count = used_count + 1 where id = v_discount.id;
   end if;
 
-  -- One customer per email. An existing customer's name is never overwritten by a
-  -- guest checkout; it is only filled in when it was empty.
-  perform pg_advisory_xact_lock(hashtext('oneposters.customer:' || v_email));
-
-  select c.id into v_customer_id
-  from public.customers c
-  where lower(c.email) = v_email
-  limit 1;
-
-  if v_customer_id is null then
-    insert into public.customers (email, name)
-    values (v_email, v_name)
-    returning id into v_customer_id;
-  elsif v_name is not null then
-    update public.customers set name = v_name
-    where id = v_customer_id and (name is null or trim(name) = '');
-  end if;
+  -- One customer per email (customers_email_key). An existing customer's name is
+  -- never overwritten by a guest checkout; it is only filled in when it was empty.
+  insert into public.customers (email, name)
+  values (v_email, v_name)
+  on conflict (email) do update
+    set name = coalesce(nullif(btrim(public.customers.name), ''), excluded.name)
+  returning id into v_customer_id;
 
   insert into public.orders (
     order_number, customer_id, status, payment_status, subtotal_cents, shipping_cents,
-    discount_cents, tax_cents, total_cents, currency, shipping_address, discount_code)
+    discount_cents, tax_cents, total_cents, currency, shipping_address, discount_code, discount_id)
   select r.order_number, v_customer_id, r.status, r.payment_status, r.subtotal_cents, r.shipping_cents,
-    r.discount_cents, r.tax_cents, r.total_cents, r.currency, r.shipping_address, r.discount_code
+    r.discount_cents, r.tax_cents, r.total_cents, r.currency, r.shipping_address, r.discount_code, v_discount.id
   from jsonb_populate_record(null::public.orders, p_order) r
   returning id, order_number into v_order_id, v_order_number;
 
@@ -643,6 +701,18 @@ CREATE OR REPLACE FUNCTION public.is_staff()
  SET search_path TO ''
 AS $function$
   select public.oneposters_staff_role() is not null
+$function$;
+-- grant PUBLIC: execute; anon: execute; authenticated: execute; service_role: execute
+
+CREATE OR REPLACE FUNCTION public.normalize_customer_email()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+begin
+  new.email := lower(btrim(new.email));
+  return new;
+end
 $function$;
 -- grant PUBLIC: execute; anon: execute; authenticated: execute; service_role: execute
 
@@ -762,7 +832,7 @@ begin
   if not found then
     return 'unknown_order';
   end if;
-  if v_order.stripe_checkout_session_id is distinct from p_session_id then
+  if p_session_id is null or v_order.stripe_checkout_session_id is distinct from p_session_id then
     return 'session_mismatch';
   end if;
 
@@ -774,9 +844,19 @@ begin
        or upper(coalesce(p_currency, '')) <> upper(v_order.currency) then
       return 'amount_mismatch';
     end if;
+    if v_order.payment_status in ('refunded', 'partially_refunded') then
+      -- The refund arrived first. Keep the payment on record, but never mark a
+      -- refunded order paid again.
+      update public.orders set stripe_payment_intent_id = coalesce(stripe_payment_intent_id, p_payment_intent_id)
+      where id = p_order_id;
+      insert into public.payments (order_id, amount_cents, currency, status, provider, provider_reference)
+      values (p_order_id, p_amount_cents, upper(p_currency), 'refunded', 'stripe', p_payment_intent_id)
+      on conflict (provider, provider_reference) where provider_reference is not null do nothing;
+      return 'already_refunded';
+    end if;
     update public.orders
     set payment_status = 'paid',
-        status = case when status = 'pending' then 'paid'::public.order_status else status end,
+        status = case when status in ('pending', 'cancelled') then 'paid'::public.order_status else status end,
         stripe_payment_intent_id = p_payment_intent_id
     where id = p_order_id;
     insert into public.payments (order_id, amount_cents, currency, status, provider, provider_reference)
@@ -786,20 +866,25 @@ begin
   end if;
 
   if p_outcome = 'failed' then
-    -- A session that expired or failed never undoes a payment that went through.
-    if v_order.payment_status = 'paid' then
+    -- A session that expired or failed never undoes a payment or a refund.
+    if v_order.payment_status in ('paid', 'refunded', 'partially_refunded') then
       return 'already_paid';
+    end if;
+    if v_order.payment_status = 'failed' then
+      return 'duplicate';
     end if;
     update public.orders set payment_status = 'failed' where id = p_order_id;
     return 'failed';
   end if;
 
-  -- refunded
-  if v_order.payment_status <> 'paid' then
-    return 'not_paid';
+  -- refunded: recorded whatever arrived before it, so a refund is never lost.
+  if v_order.payment_status = 'refunded' then
+    return 'duplicate';
   end if;
   update public.orders
-  set payment_status = 'refunded', status = 'refunded'
+  set payment_status = 'refunded',
+      status = 'refunded',
+      stripe_payment_intent_id = coalesce(stripe_payment_intent_id, p_payment_intent_id)
   where id = p_order_id;
   update public.payments set status = 'refunded'
   where order_id = p_order_id and provider = 'stripe';
@@ -814,3 +899,30 @@ CREATE OR REPLACE FUNCTION public.set_updated_at()
  SET search_path TO 'public'
 AS $function$ begin new.updated_at = now(); return new; end $function$;
 -- grant service_role: execute
+
+CREATE OR REPLACE FUNCTION public.track_discount_reservation()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+begin
+  if new.discount_id is null then
+    return new;
+  end if;
+
+  if new.discount_released_at is null
+     and (new.payment_status = 'failed' or new.status = 'cancelled')
+     and new.payment_status not in ('paid', 'refunded', 'partially_refunded') then
+    update public.discounts set used_count = greatest(used_count - 1, 0) where id = new.discount_id;
+    new.discount_released_at := now();
+  elsif new.discount_released_at is not null and new.payment_status = 'paid' then
+    -- Paid after all: the customer got the discount, so it counts again. No limit
+    -- check, because the money has already been taken.
+    update public.discounts set used_count = used_count + 1 where id = new.discount_id;
+    new.discount_released_at := null;
+  end if;
+  return new;
+end
+$function$;
+-- grant PUBLIC: execute; anon: execute; authenticated: execute; service_role: execute

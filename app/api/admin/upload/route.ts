@@ -22,7 +22,7 @@ export async function POST(request: Request) {
   if (Number(request.headers.get('content-length') || 0) > MAX_IMAGE_BYTES + 64 * 1024) return NextResponse.json({ error: 'Upload request is too large' }, { status: 413 })
   const auth = await requireStaffApi(EDITOR_ROLES)
   if (!auth.ok) return auth.response
-  const { supabase, profile } = auth
+  const { supabase } = auth
 
   let form: FormData
   try { form = await request.formData() } catch { return NextResponse.json({ error: 'Invalid upload form' }, { status: 400 }) }
@@ -56,7 +56,6 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Image uploaded but could not be attached to the product' }, { status: 400 })
   }
 
-  const { error: auditError } = await supabase.from('audit_log').insert({ actor_id: profile.id, action: 'create', entity_type: 'product_images', entity_id: image.id, after: image })
-  if (auditError) console.error('[oneposters] Audit log write failed:', auditError.message)
+  // audit_log is written by a database trigger on product_images.
   return NextResponse.json({ data: image }, { status: 201 })
 }

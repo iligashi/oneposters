@@ -161,16 +161,59 @@ describe('roles and the audit log', () => {
       .rejects.toThrow(/cannot change their own role/)
   })
 
-  it('is append-only and entries carry the real actor', async () => {
-    await as(db, user('support'), (tx) => tx.query(
-      `insert into public.audit_log (actor_id, action, entity_type) values ($1, 'order.viewed', 'order')`, [ids.support]))
+  it('is written only by the database, in the same transaction as the change', async () => {
+    // Nobody can write or forge entries directly any more
     await expect(as(db, user('support'), (tx) => tx.query(
-      `insert into public.audit_log (actor_id, action, entity_type) values ($1, 'order.viewed', 'order')`, [ids.owner])))
-      .rejects.toThrow(/row-level security/)
+      `insert into public.audit_log (actor_id, action, entity_type) values ($1, 'order.viewed', 'order')`, [ids.support])))
+      .rejects.toThrow(/permission denied/)
     await expect(as(db, user('owner'), (tx) => tx.query(`delete from public.audit_log`)))
       .rejects.toThrow(/permission denied/)
     await expect(as(db, user('owner'), (tx) => tx.query(`update public.audit_log set action = 'x'`)))
       .rejects.toThrow(/permission denied/)
+
+    // A staff change records who made it, with before and after
+    await as(db, user('manager'), (tx) => tx.query(`update public.orders set tracking_number = 'TRK-1' where id = $1`, [orderId]))
+    const entries = await rows<{ actor_id: string; action: string; entity_type: string; before: { tracking_number: string | null }; after: { tracking_number: string } }>(db,
+      `select actor_id, action, entity_type, before, after from public.audit_log where entity_id = $1 and action = 'update' and after ->> 'tracking_number' = 'TRK-1'`, [orderId])
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({ actor_id: ids.manager, entity_type: 'orders', before: { tracking_number: null }, after: { tracking_number: 'TRK-1' } })
+
+    // A change that rolls back leaves no entry behind
+    const before = await rows<{ n: number }>(db, `select count(*)::int n from public.audit_log`)
+    await expect(as(db, user('manager'), async (tx) => {
+      await tx.query(`update public.orders set notes = 'rolled back' where id = $1`, [orderId])
+      throw new Error('request failed after the write')
+    })).rejects.toThrow(/request failed/)
+    const after = await rows<{ n: number }>(db, `select count(*)::int n from public.audit_log`)
+    expect(after[0].n).toBe(before[0].n)
+  })
+
+  it('records catalog edits, including site content keyed by text', async () => {
+    await as(db, user('manager'), (tx) => tx.query(`insert into public.site_content (key, value) values ('hero', '{"title":"Hi"}')`))
+    const entry = await rows<{ actor_id: string; entity_id: string | null; after: { key: string } }>(db,
+      `select actor_id, entity_id, after from public.audit_log where entity_type = 'site_content' order by created_at desc limit 1`)
+    expect(entry[0]).toMatchObject({ actor_id: ids.manager, entity_id: null, after: { key: 'hero' } })
+  })
+})
+
+describe('customers', () => {
+  it('have one record per email, however it is typed', async () => {
+    await expect(as(db, service, (tx) => tx.query(`insert into public.customers (email) values ('  Customer@Example.TEST ')`)))
+      .rejects.toThrow(/customers_email_key/)
+    const stored = await as(db, service, async (tx) => (await rows<{ email: string }>(tx,
+      `insert into public.customers (email) values ('  Fresh@Example.TEST ') returning email`))[0].email)
+    expect(stored).toBe('fresh@example.test')
+  })
+
+  it('returning customers do not fill the audit log with no-op updates', async () => {
+    const count = async () => (await rows<{ n: number }>(db, `select count(*)::int n from public.audit_log where entity_type = 'customers'`))[0].n
+    const before = await count()
+    await as(db, service, (tx) => tx.query(`insert into public.customers (email, name) values ('fresh@example.test', 'Fresh')
+      on conflict (email) do update set name = coalesce(nullif(btrim(public.customers.name), ''), excluded.name)`))
+    expect(await count()).toBe(before + 1) // the name was filled in
+    await as(db, service, (tx) => tx.query(`insert into public.customers (email, name) values ('fresh@example.test', 'Other')
+      on conflict (email) do update set name = coalesce(nullif(btrim(public.customers.name), ''), excluded.name)`))
+    expect(await count()).toBe(before + 1) // nothing changed, nothing logged
   })
 })
 
@@ -275,5 +318,93 @@ describe('record_payment() (Stripe webhook, service role only)', () => {
     const order = await rows<{ id: string }>(db, `insert into public.orders (total_cents, stripe_checkout_session_id) values (500, 'cs_test_1') returning id`)
     expect(await record({ order: order[0].id, outcome: 'failed' })).toBe('failed')
     expect(await record({ order: '30000000-0000-4000-8000-000000000009', outcome: 'failed' })).toBe('unknown_order')
+  })
+})
+
+describe('Stripe events arriving out of order', () => {
+  let n = 0
+  const newOrder = async (discount: string | null = null) => {
+    const session = `cs_ooo_${++n}`
+    const order = await rows<{ id: string }>(db, `insert into public.orders (total_cents, currency, payment_status, stripe_checkout_session_id, discount_id, discount_code)
+      values (3690, 'EUR', 'pending', $1, $2, $3) returning id`, [session, discount, discount ? 'PROMO' : null])
+    return { id: order[0].id, session }
+  }
+  const record = (order: { id: string; session: string }, outcome: string, intent = `pi_${order.session}`) =>
+    as(db, service, async (tx) => (await rows<{ r: string }>(tx, `select public.record_payment($1, $2, $3, $4, $5, $6) r`,
+      [order.id, order.session, outcome, intent, outcome === 'paid' ? 3690 : null, outcome === 'paid' ? 'eur' : null]))[0].r)
+  const state = async (id: string) => (await rows<{ status: string; payment_status: string }>(db,
+    `select status, payment_status from public.orders where id = $1`, [id]))[0]
+
+  it('records a refund that arrives before the payment, and the late payment does not undo it', async () => {
+    const order = await newOrder()
+    expect(await record(order, 'refunded')).toBe('refunded')
+    expect(await record(order, 'paid')).toBe('already_refunded')
+    expect(await state(order.id)).toEqual({ status: 'refunded', payment_status: 'refunded' })
+    const payments = await rows<{ status: string }>(db, `select status from public.payments where order_id = $1`, [order.id])
+    expect(payments).toEqual([{ status: 'refunded' }])
+    expect(await record(order, 'refunded')).toBe('duplicate')
+  })
+
+  it('never lets an expired session undo a refund', async () => {
+    const order = await newOrder()
+    await record(order, 'paid')
+    await record(order, 'refunded')
+    expect(await record(order, 'failed')).toBe('already_paid')
+    expect((await state(order.id)).payment_status).toBe('refunded')
+  })
+
+  it('needs a session id to match', async () => {
+    const order = await rows<{ id: string }>(db, `insert into public.orders (total_cents, payment_status) values (500, 'pending') returning id`)
+    const result = await as(db, service, async (tx) => (await rows<{ r: string }>(tx,
+      `select public.record_payment($1, null, 'failed') r`, [order[0].id]))[0].r)
+    expect(result).toBe('session_mismatch')
+  })
+})
+
+describe('promo code reservations', () => {
+  let promo: string
+  const used = async () => (await rows<{ used_count: number }>(db, `select used_count from public.discounts where id = $1`, [promo]))[0].used_count
+  const place = async () => {
+    const r = await as(db, service, (tx) => tx.query<{ r: { order_id: string } }>(`select public.create_order($1, $2, $3, '[]', $4) r`, [
+      JSON.stringify({ email: 'promo@example.test' }),
+      JSON.stringify({ order_number: `OP-P${Math.random().toString(36).slice(2, 9).toUpperCase()}`, status: 'pending', payment_status: 'pending', subtotal_cents: 3200, shipping_cents: 0, tax_cents: 0, total_cents: 2880, discount_cents: 320, currency: 'EUR', discount_code: 'LIMITED' }),
+      JSON.stringify([{ product_id: '10000000-0000-4000-8000-000000000001', title_snapshot: 'Harbour', size_label: 'A4', unit_price_cents: 3200, quantity: 1 }]),
+      promo]))
+    const id = r.rows[0].r.order_id
+    await db.query(`update public.orders set stripe_checkout_session_id = $1 where id = $2`, [`cs_promo_${id}`, id])
+    return id
+  }
+  const record = (id: string, outcome: string) => as(db, service, async (tx) => (await rows<{ r: string }>(tx,
+    `select public.record_payment($1, $2, $3, $4, $5, $6) r`, [id, `cs_promo_${id}`, outcome, `pi_${id}`, outcome === 'paid' ? 2880 : null, outcome === 'paid' ? 'eur' : null]))[0].r)
+
+  beforeAll(async () => {
+    promo = (await rows<{ id: string }>(db, `insert into public.discounts (code, type, value, usage_limit) values ('LIMITED', 'percent', 10, 1) returning id`))[0].id
+  })
+
+  it('are released once when the checkout expires, so the code can be used again', async () => {
+    const first = await place()
+    expect(await used()).toBe(1)
+    expect(await record(first, 'failed')).toBe('failed')
+    expect(await used()).toBe(0)
+    expect(await record(first, 'failed')).toBe('duplicate')
+    expect(await used()).toBe(0)
+    await place() // the single use is available again
+    expect(await used()).toBe(1)
+  })
+
+  it('are released when card payment cannot start (abandon_order)', async () => {
+    const order = (await rows<{ id: string }>(db, `select id from public.orders where discount_id = $1 and payment_status = 'pending'`, [promo]))[0].id
+    expect(await as(db, service, async (tx) => (await rows<{ r: string }>(tx, `select public.abandon_order($1) r`, [order]))[0].r)).toBe('abandoned')
+    expect(await used()).toBe(0)
+    expect(await as(db, service, async (tx) => (await rows<{ r: string }>(tx, `select public.abandon_order($1) r`, [order]))[0].r)).toBe('not_pending')
+    await expect(as(db, user('owner'), (tx) => tx.query(`select public.abandon_order($1)`, [order]))).rejects.toThrow(/permission denied/)
+  })
+
+  it('are taken again if a released order is paid after all', async () => {
+    const order = await place()
+    await record(order, 'failed')
+    expect(await used()).toBe(0)
+    expect(await record(order, 'paid')).toBe('paid')
+    expect(await used()).toBe(1)
   })
 })

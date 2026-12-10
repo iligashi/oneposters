@@ -109,7 +109,7 @@ Every environment variable is documented in [`.env.example`](.env.example):
 | `BLOB_READ_WRITE_TOKEN` | Product images and studio uploads |
 | `NEXT_PUBLIC_TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Optional bot protection |
 | `ERROR_WEBHOOK_URL` | Optional server error alerts |
-| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` | Optional card payments (Stripe Checkout); without them, payment is arranged by hand |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` | Optional card payments (Stripe Checkout). Set all three or none: a partial or mixed test/live setup makes checkout refuse orders |
 
 ## Scripts
 

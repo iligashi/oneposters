@@ -34,7 +34,7 @@ vi.mock('@/lib/stripe', async (importOriginal) => ({
 
 import { POST as webhook } from '@/app/api/stripe/webhook/route'
 import { POST as placeOrder } from '@/app/api/orders/route'
-import { checkoutSessionParams } from '@/lib/stripe'
+import { checkoutSessionParams, stripeConfig } from '@/lib/stripe'
 
 const SECRET = 'whsec_test_secret'
 const ORDER_ID = '20000000-0000-4000-8000-000000000001'
@@ -59,6 +59,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_unused')
   vi.stubEnv('STRIPE_WEBHOOK_SECRET', SECRET)
+  vi.stubEnv('NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY', 'pk_test_unused')
   mocks.rpc.mockResolvedValue({ data: 'paid', error: null })
   mocks.update.mockResolvedValue({ error: null })
 })
@@ -115,6 +116,23 @@ describe('Stripe webhook', () => {
     expect(mocks.rpc).toHaveBeenCalledWith('record_payment', expect.objectContaining({ p_order_id: ORDER_ID, p_session_id: 'cs_test_1', p_outcome: 'refunded' }))
   })
 
+  it('matches a refund that arrives before the payment to its order by the order id', async () => {
+    mocks.orderLookup
+      .mockResolvedValueOnce({ data: null, error: null }) // payment intent not on any order yet
+      .mockResolvedValueOnce({ data: { id: ORDER_ID, stripe_checkout_session_id: 'cs_test_1' }, error: null })
+    mocks.rpc.mockResolvedValue({ data: 'refunded', error: null })
+    const res = await webhook(signed(stripeEvent('charge.refunded', { id: 'ch_1', object: 'charge', refunded: true, payment_intent: 'pi_1', metadata: { order_id: ORDER_ID } })))
+    expect(res.status).toBe(200)
+    expect(mocks.rpc).toHaveBeenCalledWith('record_payment', expect.objectContaining({ p_order_id: ORDER_ID, p_session_id: 'cs_test_1', p_outcome: 'refunded', p_payment_intent_id: 'pi_1' }))
+    expect(mocks.recordEvent).toHaveBeenCalledWith(expect.objectContaining({ name: 'payment.refunded' }))
+  })
+
+  it('treats a late payment after a refund as expected, not as an alert', async () => {
+    mocks.rpc.mockResolvedValue({ data: 'already_refunded', error: null })
+    await webhook(signed(completed()))
+    expect(mocks.recordEvent).not.toHaveBeenCalled()
+  })
+
   it('ignores partial refunds and unrelated events', async () => {
     await webhook(signed(stripeEvent('charge.refunded', { id: 'ch_1', object: 'charge', refunded: false, payment_intent: 'pi_1', metadata: {} })))
     await webhook(signed(stripeEvent('customer.created', { id: 'cus_1', object: 'customer' })))
@@ -159,20 +177,53 @@ describe('POST /api/orders with Stripe enabled', () => {
     expect(mocks.update).toHaveBeenCalledWith({ stripe_checkout_session_id: 'cs_test_1' }, ORDER_ID)
   })
 
-  it('keeps the order and falls back to arranged payment when Stripe fails', async () => {
+  it('fails closed when Stripe cannot start the payment: the order is cancelled, nothing is promised', async () => {
     mocks.createCheckoutSession.mockRejectedValue(new Error('Stripe is down'))
     const res = await placeOrder(request())
-    expect(res.status).toBe(201)
+    expect(res.status).toBe(503)
     const body = await res.json()
-    expect(body).toMatchObject({ orderNumber: 'OP-ABC123', paymentUnavailable: true })
-    expect(body.checkoutUrl).toBeUndefined()
+    expect(body.error).toMatch(/Nothing was charged/)
+    expect(body.orderNumber).toBeUndefined()
+    expect(mocks.rpc).toHaveBeenCalledWith('abandon_order', { p_order_id: ORDER_ID })
     expect(mocks.recordEvent).toHaveBeenCalledWith(expect.objectContaining({ name: 'payment.start_failed', level: 'error' }))
   })
 
-  it('does not touch Stripe when it is not configured', async () => {
-    vi.stubEnv('STRIPE_SECRET_KEY', '')
+  it('refuses orders when Stripe is only partly configured', async () => {
+    vi.stubEnv('STRIPE_WEBHOOK_SECRET', '')
     const res = await placeOrder(request())
+    expect(res.status).toBe(503)
+    expect(mocks.rpc).not.toHaveBeenCalled()
+    expect(mocks.createCheckoutSession).not.toHaveBeenCalled()
+    expect(mocks.recordEvent).toHaveBeenCalledWith(expect.objectContaining({ name: 'payment.misconfigured', level: 'error' }))
+  })
+
+  it('records an order request without Stripe when it is not configured at all', async () => {
+    for (const key of ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY']) vi.stubEnv(key, '')
+    const res = await placeOrder(request())
+    expect(res.status).toBe(201)
     expect((await res.json()).checkoutUrl).toBeUndefined()
     expect(mocks.createCheckoutSession).not.toHaveBeenCalled()
+  })
+})
+
+describe('stripeConfig()', () => {
+  const full = { STRIPE_SECRET_KEY: 'sk_test_1', STRIPE_WEBHOOK_SECRET: 'whsec_1', NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: 'pk_test_1' }
+
+  it('is off with no keys and on with all three in the same mode', () => {
+    expect(stripeConfig({})).toEqual({ mode: 'off' })
+    expect(stripeConfig(full)).toMatchObject({ mode: 'on', live: false })
+    expect(stripeConfig({ ...full, STRIPE_SECRET_KEY: 'sk_live_1', NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: 'pk_live_1', VERCEL_ENV: 'production' })).toMatchObject({ mode: 'on', live: true })
+  })
+
+  it.each([
+    [{ STRIPE_SECRET_KEY: 'sk_test_1' }, /missing STRIPE_WEBHOOK_SECRET, NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY/],
+    [{ ...full, STRIPE_SECRET_KEY: 'pk_test_1' }, /not a secret or restricted key/],
+    [{ ...full, STRIPE_WEBHOOK_SECRET: 'sk_test_1' }, /not a webhook signing secret/],
+    [{ ...full, NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: 'pk_live_1' }, /different modes/],
+    [{ ...full, STRIPE_SECRET_KEY: 'sk_live_1', NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: 'pk_live_1', VERCEL_ENV: 'preview' }, /live keys on a preview deployment/],
+  ])('is misconfigured, never half on: %o', (env, problem) => {
+    const config = stripeConfig(env)
+    expect(config.mode).toBe('misconfigured')
+    expect(config.mode === 'misconfigured' && config.problem).toMatch(problem)
   })
 })

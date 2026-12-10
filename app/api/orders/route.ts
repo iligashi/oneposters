@@ -4,7 +4,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { createClient } from '@/lib/supabase/server'
 import { studioBlobToken } from '@/lib/blob'
 import { recordEvent } from '@/lib/ops'
-import { createCheckoutSession, stripeEnabled } from '@/lib/stripe'
+import { createCheckoutSession, stripeConfig } from '@/lib/stripe'
 import { getCustomPrintPriceCents, normalizeSizeLabel, productFrameAddonsCents, shippingCents } from '@/lib/pricing'
 import { discountCents, discountProblem, isArtworkOwnedBy, isStudioArtworkPath, normalizePromoCode, parseContact, parseQuantity, sanitizeDesignSettings, text, type DiscountRule } from '@/lib/orders'
 import { clientIp, crossOriginResponse, isSameOrigin, rateLimit, rateLimitResponse, verifyTurnstile } from '@/lib/security'
@@ -37,6 +37,8 @@ type DesignRow = { original_image_url: string; settings: Record<string, unknown>
 
 class OrderInputError extends Error {}
 
+const PAYMENT_UNAVAILABLE = 'Card payment is unavailable right now. Nothing was charged; please try again shortly.'
+
 async function handle(request: Request) {
   if (!isSameOrigin(request)) return crossOriginResponse()
   const ip = clientIp(request)
@@ -51,6 +53,15 @@ async function handle(request: Request) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
 
   if (!(await verifyTurnstile(body.captchaToken, ip))) return NextResponse.json({ error: 'Please complete the security check and try again' }, { status: 400 })
+
+  // Fail closed: with half a Stripe setup, refuse orders instead of recording ones
+  // that could never be paid (or marked paid).
+  const payments = stripeConfig()
+  if (payments.mode === 'misconfigured') {
+    console.error('[oneposters] Card payments are misconfigured:', payments.problem)
+    await recordEvent({ name: 'payment.misconfigured', level: 'error', path: '/api/orders', props: { problem: payments.problem } })
+    return NextResponse.json({ error: PAYMENT_UNAVAILABLE }, { status: 503 })
+  }
 
   const contact = parseContact(body)
   if (!contact) return NextResponse.json({ error: 'Enter valid contact and delivery details' }, { status: 400 })
@@ -154,10 +165,11 @@ async function handle(request: Request) {
     }
     const result = created as { order_id: string; order_number: string }
     const summary = { orderNumber: result.order_number, subtotalCents, shippingCents: shipping_cents, discountCents: discount_cents, totalCents: total_cents, currency: 'EUR' }
-    if (!stripeEnabled()) return NextResponse.json(summary, { status: 201 })
+    if (payments.mode === 'off') return NextResponse.json(summary, { status: 201 })
 
-    // Card payment: the order exists either way. If Stripe is unreachable the customer
-    // is told payment will be arranged, exactly as without Stripe.
+    // Card payment. If Stripe cannot start it, the order is cancelled (releasing any
+    // promo code) and the customer is told nothing was charged: no unpaid orders
+    // left behind for an order flow that promised a card payment.
     try {
       const session = await createCheckoutSession({
         orderId: result.order_id, orderNumber: result.order_number, email: contact.email, currency: 'EUR',
@@ -170,8 +182,10 @@ async function handle(request: Request) {
       return NextResponse.json({ ...summary, checkoutUrl: session.url }, { status: 201 })
     } catch (paymentError) {
       console.error('[oneposters] Could not start card payment:', paymentError)
-      await recordEvent({ name: 'payment.start_failed', level: 'error', path: '/api/orders', props: { order_number: result.order_number, message: paymentError instanceof Error ? paymentError.message : 'unknown' } })
-      return NextResponse.json({ ...summary, paymentUnavailable: true }, { status: 201 })
+      const { error: abandonError } = await supabase.rpc('abandon_order', { p_order_id: result.order_id })
+      if (abandonError) console.error('[oneposters] Could not cancel the unpaid order:', abandonError.message)
+      await recordEvent({ name: 'payment.start_failed', level: 'error', path: '/api/orders', props: { order_number: result.order_number, cancelled: !abandonError, message: paymentError instanceof Error ? paymentError.message : 'unknown' } })
+      return NextResponse.json({ error: PAYMENT_UNAVAILABLE }, { status: 503 })
     }
   } catch (error) {
     if (error instanceof OrderInputError) return NextResponse.json({ error: error.message }, { status: 400 })

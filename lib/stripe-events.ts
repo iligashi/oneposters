@@ -1,9 +1,13 @@
 import type Stripe from 'stripe'
 
-/** What a Stripe event means for one order. Refunds carry the payment intent and are resolved to the order by it. */
+/**
+ * What a Stripe event means for one order. Refunds carry the payment intent, and
+ * the order id when the charge has it, because a refund can arrive before the
+ * payment event that would have linked the payment intent to the order.
+ */
 export type PaymentOutcome =
   | { kind: 'paid' | 'failed'; orderId: string; sessionId: string; paymentIntentId: string | null; amountCents: number | null; currency: string | null }
-  | { kind: 'refunded'; paymentIntentId: string }
+  | { kind: 'refunded'; paymentIntentId: string; orderId: string | null }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const idOf = (value: string | { id: string } | null | undefined) => (typeof value === 'string' ? value : value?.id ?? null)
@@ -25,7 +29,8 @@ export function toPaymentOutcome(event: Stripe.Event): PaymentOutcome | null {
       const charge = event.data.object
       // Only full refunds change the order; partial refunds are handled by staff.
       const paymentIntentId = idOf(charge.payment_intent)
-      return charge.refunded && paymentIntentId ? { kind: 'refunded', paymentIntentId } : null
+      if (!charge.refunded || !paymentIntentId) return null
+      return { kind: 'refunded', paymentIntentId, orderId: orderIdOf(charge.metadata?.order_id) }
     }
     default:
       return null
@@ -33,7 +38,11 @@ export function toPaymentOutcome(event: Stripe.Event): PaymentOutcome | null {
 }
 
 function fromSession(session: Stripe.Checkout.Session, kind: 'paid' | 'failed'): PaymentOutcome | null {
-  const orderId = session.metadata?.order_id ?? session.client_reference_id
-  if (!orderId || !UUID.test(orderId)) return null
+  const orderId = orderIdOf(session.metadata?.order_id ?? session.client_reference_id)
+  if (!orderId) return null
   return { kind, orderId, sessionId: session.id, paymentIntentId: idOf(session.payment_intent), amountCents: session.amount_total, currency: session.currency }
+}
+
+export function orderIdOf(value: unknown): string | null {
+  return typeof value === 'string' && UUID.test(value) ? value : null
 }
