@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server'
 import type Stripe from 'stripe'
 import { recordEvent } from '@/lib/ops'
-import { getStripe } from '@/lib/stripe'
-import { toPaymentOutcome } from '@/lib/stripe-events'
+import { getStripe, stripeConfig } from '@/lib/stripe'
+import { orderIdOf, toPaymentOutcome } from '@/lib/stripe-events'
 import { createAdminClient } from '@/lib/supabase/admin'
 
 /**
@@ -15,8 +15,9 @@ import { createAdminClient } from '@/lib/supabase/admin'
  * so Stripe does not retry it forever.
  */
 export async function POST(request: Request) {
-  const secret = process.env.STRIPE_WEBHOOK_SECRET?.trim()
-  if (!secret) return NextResponse.json({ error: 'Webhooks are not configured' }, { status: 503 })
+  const config = stripeConfig()
+  // 503 makes Stripe retry, so events sent while the config is being fixed are not lost.
+  if (config.mode !== 'on') return NextResponse.json({ error: 'Webhooks are not configured' }, { status: 503 })
 
   const signature = request.headers.get('stripe-signature')
   if (!signature) return NextResponse.json({ error: 'Missing signature' }, { status: 400 })
@@ -25,7 +26,7 @@ export async function POST(request: Request) {
 
   let event: Stripe.Event
   try {
-    event = getStripe().webhooks.constructEvent(body, signature, secret)
+    event = getStripe().webhooks.constructEvent(body, signature, config.webhookSecret)
   } catch {
     return NextResponse.json({ error: 'Invalid signature' }, { status: 400 })
   }
@@ -36,9 +37,15 @@ export async function POST(request: Request) {
   const supabase = createAdminClient()
   let args
   if (outcome.kind === 'refunded') {
-    const { data: order, error: lookupError } = await supabase.from('orders')
-      .select('id, stripe_checkout_session_id').eq('stripe_payment_intent_id', outcome.paymentIntentId).maybeSingle()
-    if (lookupError) return NextResponse.json({ error: 'Could not record payment' }, { status: 500 })
+    // Refunds name a payment intent. It is on the order once the payment was recorded;
+    // a refund that overtakes the payment event is matched by the order id instead.
+    let order: RefundedOrder | null
+    try {
+      order = await findRefundedOrder(supabase, outcome.paymentIntentId, outcome.orderId)
+    } catch (error) {
+      console.error('[oneposters] Could not match a refund to an order:', error instanceof Error ? error.message : error)
+      return NextResponse.json({ error: 'Could not record payment' }, { status: 500 })
+    }
     if (!order) return NextResponse.json({ received: true }) // not a shop order
     args = { p_order_id: order.id, p_session_id: order.stripe_checkout_session_id, p_outcome: 'refunded', p_payment_intent_id: outcome.paymentIntentId, p_amount_cents: null, p_currency: null }
   } else {
@@ -57,9 +64,25 @@ export async function POST(request: Request) {
   if (result === 'paid') await recordEvent({ name: 'payment.succeeded', path: '/api/stripe/webhook', props })
   else if (result === 'failed') await recordEvent({ name: 'payment.failed', level: 'warn', path: '/api/stripe/webhook', props })
   else if (result === 'refunded') await recordEvent({ name: 'payment.refunded', path: '/api/stripe/webhook', props })
-  else if (result !== 'duplicate' && result !== 'already_paid')
+  else if (result !== 'duplicate' && result !== 'already_paid' && result !== 'already_refunded')
     // Session or amount mismatch, unknown order: needs a human.
     await recordEvent({ name: 'payment.rejected', level: 'error', path: '/api/stripe/webhook', props })
 
   return NextResponse.json({ received: true })
+}
+
+type AdminClient = ReturnType<typeof createAdminClient>
+type RefundedOrder = { id: string; stripe_checkout_session_id: string | null }
+
+async function findRefundedOrder(supabase: AdminClient, paymentIntentId: string, chargeOrderId: string | null): Promise<RefundedOrder | null> {
+  const byIntent = await supabase.from('orders').select('id, stripe_checkout_session_id').eq('stripe_payment_intent_id', paymentIntentId).maybeSingle()
+  if (byIntent.error) throw byIntent.error
+  if (byIntent.data) return byIntent.data
+
+  // Checkout copies the order id onto the payment intent (payment_intent_data.metadata).
+  const orderId = chargeOrderId ?? orderIdOf((await getStripe().paymentIntents.retrieve(paymentIntentId)).metadata?.order_id)
+  if (!orderId) return null
+  const byId = await supabase.from('orders').select('id, stripe_checkout_session_id').eq('id', orderId).maybeSingle()
+  if (byId.error) throw byId.error
+  return byId.data
 }

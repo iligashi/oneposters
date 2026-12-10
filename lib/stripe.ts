@@ -1,23 +1,58 @@
 import Stripe from 'stripe'
 
 /**
- * Card payments through Stripe Checkout (hosted page). Enabled when
- * STRIPE_SECRET_KEY is set; without it checkout records an order request and
- * payment is arranged by hand, as before.
+ * Card payments through Stripe Checkout (hosted page).
  *
  * Card details never reach this app: the customer pays on checkout.stripe.com and
  * Stripe reports the outcome to /api/stripe/webhook.
+ *
+ * Configuration is all or nothing. Card payments are on only when the secret key,
+ * the webhook secret and the publishable key (which the checkout page reads) are
+ * all set and agree on test or live mode. Anything in between is "misconfigured":
+ * checkout refuses orders rather than take money it could never mark paid, or
+ * show "Pay by card" while quietly recording unpaid requests.
  */
-export function stripeEnabled() {
-  return Boolean(process.env.STRIPE_SECRET_KEY?.trim())
+export type StripeConfig =
+  | { mode: 'off' }
+  | { mode: 'on'; secretKey: string; webhookSecret: string; live: boolean }
+  | { mode: 'misconfigured'; problem: string }
+
+type Env = Record<string, string | undefined>
+
+export function stripeConfig(env: Env = process.env): StripeConfig {
+  const secretKey = env.STRIPE_SECRET_KEY?.trim() ?? ''
+  const webhookSecret = env.STRIPE_WEBHOOK_SECRET?.trim() ?? ''
+  const publishableKey = env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY?.trim() ?? ''
+  if (!secretKey && !webhookSecret && !publishableKey) return { mode: 'off' }
+
+  const missing = [
+    !secretKey && 'STRIPE_SECRET_KEY',
+    !webhookSecret && 'STRIPE_WEBHOOK_SECRET',
+    !publishableKey && 'NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY',
+  ].filter(Boolean)
+  if (missing.length) return { mode: 'misconfigured', problem: `missing ${missing.join(', ')}` }
+
+  const secret = /^(sk|rk)_(test|live)_/.exec(secretKey)
+  const publishable = /^pk_(test|live)_/.exec(publishableKey)
+  if (!secret) return { mode: 'misconfigured', problem: 'STRIPE_SECRET_KEY is not a secret or restricted key' }
+  if (!publishable) return { mode: 'misconfigured', problem: 'NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY is not a publishable key' }
+  if (!webhookSecret.startsWith('whsec_')) return { mode: 'misconfigured', problem: 'STRIPE_WEBHOOK_SECRET is not a webhook signing secret' }
+  if (secret[2] !== publishable[1]) return { mode: 'misconfigured', problem: 'the secret and publishable keys are from different modes (test and live)' }
+
+  const live = secret[2] === 'live'
+  // Preview and development deployments must never charge real cards.
+  if (live && env.VERCEL_ENV && env.VERCEL_ENV !== 'production') {
+    return { mode: 'misconfigured', problem: `live keys on a ${env.VERCEL_ENV} deployment` }
+  }
+  return { mode: 'on', secretKey, webhookSecret, live }
 }
 
-let client: Stripe | null = null
+let client: { key: string; stripe: Stripe } | null = null
 export function getStripe(): Stripe {
-  const key = process.env.STRIPE_SECRET_KEY?.trim()
-  if (!key) throw new Error('STRIPE_SECRET_KEY is not set')
-  client ??= new Stripe(key, { maxNetworkRetries: 2, timeout: 10_000 })
-  return client
+  const config = stripeConfig()
+  if (config.mode !== 'on') throw new Error(`Stripe is not available: ${config.mode === 'off' ? 'not configured' : config.problem}`)
+  if (client?.key !== config.secretKey) client = { key: config.secretKey, stripe: new Stripe(config.secretKey, { maxNetworkRetries: 2, timeout: 10_000 }) }
+  return client.stripe
 }
 
 export type CheckoutLine = { title: string; unitPriceCents: number; quantity: number }

@@ -90,7 +90,14 @@ Decisions:
 - **Stripe reports the outcome; the browser never does.** After `create_order()` the route opens a hosted
   Checkout Session at the server's prices. The customer's return to the confirmation page changes nothing. The order
   becomes paid only when the signed webhook calls `record_payment()`, which locks the order and checks the session
-  id, amount and currency. If Stripe is unreachable the order is kept and payment is arranged by hand.
+  id, amount and currency. Stripe does not deliver events in order, so `record_payment()` is a small state machine:
+  a refund that overtakes its payment is still recorded, and the late payment cannot mark a refunded order paid.
+- **Payments fail closed.** Card payments are on only when the secret key, webhook secret and publishable key are
+  all set and in the same mode (and live keys never run on preview deployments). A half-configured shop refuses
+  orders with a 503 instead of taking money it could never mark paid. If Stripe cannot start a payment, the order is
+  cancelled with `abandon_order()` and the customer is told nothing was charged.
+- **Promo codes are given back.** Each order remembers the discount it reserved. A trigger on `orders` releases the
+  reservation exactly once when payment fails or the order is cancelled, whichever code path made the change.
 
 ## 4. Security decisions
 
@@ -104,12 +111,14 @@ staff role **and** an `aal2` session (password plus TOTP):
 
 Because of this, a bug in one layer is not enough. A session that skipped TOTP cannot read orders even if a
 route forgot its check. A trigger lets only an owner change `profiles.role`, which blocks self-promotion through
-a direct API call. Support staff are read-only. The audit log is append-only.
+a direct API call. Support staff are read-only. The audit log is append-only and written only by triggers.
 
 ### Admin API: allowlists instead of passthrough
 `/api/admin/[resource]` is generic, but it does not pass input through. Each resource declares its table,
 **writable fields**, filterable fields, and read and write roles. Unknown resources return 404, and unknown fields
-are dropped. Writes are same-origin only and are written to the audit log with the actor and the new value.
+are dropped. Writes are same-origin only. Database triggers write the audit log, with the actor (`auth.uid()`), the
+row before and the row after, in the same transaction as the change: a write and its audit entry commit or roll
+back together, and no API caller can insert or forge entries.
 
 ### Customer artwork: private storage
 Artwork is stored as a **private** Blob and served only through `/api/studio/artwork`, which:
@@ -241,14 +250,16 @@ In priority order:
 1. ~~**Baseline schema in migrations.**~~ Done: baseline migration, PGlite database tests in CI, drift check.
 2. ~~**Payments.**~~ Done: Stripe Checkout (hosted), outcomes only through the signed webhook and
    `record_payment()`, which checks session, amount and currency and is idempotent. Without Stripe keys the shop
-   falls back to order requests. Open: an expired checkout does not give back a limited promo code's use.
+   falls back to order requests. Out-of-order events, fail-closed configuration and promo release on expired
+   checkouts were added afterwards.
 3. ~~**Link custom-print artwork to the buyer.**~~ Done: checkout requires the uploader's session for custom prints.
 4. ~~**Nonce-based CSP**~~ Done for every page with sessions or personal data; static catalog pages keep
    `'unsafe-inline'` (see §4).
 5. ~~**Log drain or longer retention.**~~ Done without a paid plan: every unhandled server error is stored as a
    `server.error` event for 90 days and shown in the admin overview. A log drain (Vercel Pro) would still add full
    request logs.
-6. **Unique `customers.email`** after merging duplicates, so the database enforces what the code assumes.
+6. ~~**Unique `customers.email`**~~ Done: emails are normalised by a trigger and unique by constraint;
+   `create_order()` upserts on it instead of relying on an advisory lock.
 
 ## 9. Summary of trade-offs
 
@@ -256,7 +267,7 @@ In priority order:
 |---|---|---|---|
 | Where rules live | Database (RLS, functions) plus route checks | App code only | Survives a forgotten check and direct API calls with the public key |
 | Order writes | One `security definer` function, service role only | RLS insert policies for anonymous users | No public write surface; atomic discount usage |
-| Payments | Stripe Checkout (hosted page), added after launch; order requests as fallback | Card form in the app | Card data never touches the app (lowest PCI scope); the shop keeps working when Stripe is down |
+| Payments | Stripe Checkout (hosted page), added after launch; order requests only when Stripe is not configured | Card form in the app | Card data never touches the app (lowest PCI scope); a broken payment setup refuses orders instead of leaving unpaid ones |
 | Rate limits | Postgres fixed window with in-memory fallback | Redis or edge middleware | No new service; fails safe; one extra round trip per limited request |
 | Artwork storage | Separate private Blob store | Public store plus unguessable names | Links leak; access is checked per request |
 | E2E backend | In-memory fake Supabase | Local Supabase in Docker | Schema not yet reproducible; fast and secret-free; risk of drift |

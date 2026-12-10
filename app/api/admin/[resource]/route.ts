@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { revalidatePath, revalidateTag } from 'next/cache'
 import { crossOriginResponse, isSameOrigin } from '@/lib/security'
-import { EDITOR_ROLES, requireStaffApi, type StaffRole, type SupabaseServerClient } from '@/lib/staff'
+import { EDITOR_ROLES, requireStaffApi, type StaffRole } from '@/lib/staff'
 
 type ResourceConfig = {
   table: string
@@ -49,11 +49,6 @@ function revalidateStore(resource: string) {
   if (resource.startsWith('product')) revalidateTag('catalog', 'max')
 }
 
-async function audit(supabase: SupabaseServerClient, actorId: string, action: string, entityType: string, entityId: string | null, after: unknown) {
-  const { error } = await supabase.from('audit_log').insert({ actor_id: actorId, action, entity_type: entityType, entity_id: entityId, after })
-  if (error) console.error('[oneposters] Audit log write failed:', error.message)
-}
-
 async function readJson(request: Request) {
   try {
     const body = await request.json()
@@ -69,6 +64,11 @@ function pick(body: Record<string, unknown>, fields: readonly string[], exclude?
 
 function validate(resource: string, payload: Record<string, unknown>): string | null {
   if (resource === 'staff' && 'role' in payload && !ROLES.has(String(payload.role))) return 'Unknown role'
+  if (resource === 'customers' && 'email' in payload) {
+    // Stored normalised and unique (customers_email_key); duplicates surface as 23505.
+    payload.email = String(payload.email ?? '').trim().toLowerCase()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(payload.email))) return 'Enter a valid email address'
+  }
   if (resource === 'discounts') {
     if ('code' in payload) payload.code = String(payload.code || '').toUpperCase().replace(/[^A-Z0-9-]/g, '')
     if ('code' in payload && !payload.code) return 'Discount code is required'
@@ -127,7 +127,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ res
     ? await table.upsert(payload, { onConflict: 'key' }).select().single()
     : await table.insert(payload).select().single()
   if (error) return NextResponse.json({ error: error.code === '23505' ? 'That value is already in use' : 'Could not create resource' }, { status: 400 })
-  await audit(auth.supabase, auth.profile.id, 'create', resource, data?.id ?? data?.key ?? null, data)
   revalidateStore(resource)
   return NextResponse.json({ data }, { status: 201 })
 }
@@ -150,11 +149,10 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ re
   const problem = validate(resource, payload)
   if (problem) return NextResponse.json({ error: problem }, { status: 400 })
 
-  const { data: before } = await auth.supabase.from(cfg.table).select(cfg.select ?? '*').eq(keyField, id).maybeSingle()
-  if (!before) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  const { data, error } = await auth.supabase.from(cfg.table).update(payload).eq(keyField, id).select(cfg.select ?? '*').single()
+  // Every change is written to audit_log by a database trigger in the same transaction.
+  const { data, error } = await auth.supabase.from(cfg.table).update(payload).eq(keyField, id).select(cfg.select ?? '*').maybeSingle()
+  if (!error && !data) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   if (error) return NextResponse.json({ error: error.code === '23505' ? 'That value is already in use' : 'Could not update resource' }, { status: 400 })
-  await audit(auth.supabase, auth.profile.id, 'update', resource, id, { before, after: data })
   revalidateStore(resource)
   return NextResponse.json({ data })
 }
@@ -178,11 +176,9 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ r
     if (count) return NextResponse.json({ error: 'This product has orders. Archive it instead of deleting it.' }, { status: 409 })
   }
 
-  const { data: before } = await auth.supabase.from(cfg.table).select('*').eq(keyField, id).maybeSingle()
-  if (!before) return NextResponse.json({ error: 'Not found' }, { status: 404 })
-  const { error } = await auth.supabase.from(cfg.table).delete().eq(keyField, id)
+  const { data: deleted, error } = await auth.supabase.from(cfg.table).delete().eq(keyField, id).select(keyField)
   if (error) return NextResponse.json({ error: error.code === '23503' ? 'Other records still use this item' : 'Could not delete resource' }, { status: 400 })
-  await audit(auth.supabase, auth.profile.id, 'delete', resource, id, { before })
+  if (!deleted?.length) return NextResponse.json({ error: 'Not found' }, { status: 404 })
   revalidateStore(resource)
   return NextResponse.json({ ok: true })
 }
